@@ -52,6 +52,103 @@ jobs:
             }
           '
 
+      - name: Verify installer assets
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          import struct
+          import sys
+
+          def fail(msg: str) -> None:
+              print(f"ERROR: {msg}", file=sys.stderr)
+              sys.exit(1)
+
+          # 1. Verify macOS DMG Retina background PNG (1320x800, 144.0 < DPI <= 145.0)
+          bg_path = "desktop/src-tauri/dmg/background.png"
+          if not os.path.isfile(bg_path):
+              fail(f"Missing DMG background: {bg_path}")
+          with open(bg_path, "rb") as f:
+              png = f.read()
+          if len(png) < 33 or png[:8] != b"\x89PNG\r\n\x1a\n":
+              fail(f"{bg_path} is not a valid PNG file")
+
+          pos = 8
+          width = height = None
+          phys = None
+          saw_iend = False
+          while pos < len(png):
+              if pos + 12 > len(png):
+                  fail(f"{bg_path} has truncated PNG chunk header at offset {pos}")
+              length, chunk_type = struct.unpack(">I4s", png[pos : pos + 8])
+              payload_start = pos + 8
+              payload_end = payload_start + length
+              if payload_end + 4 > len(png):
+                  fail(f"{bg_path} has truncated PNG chunk {chunk_type!r} at offset {pos}")
+              payload = png[payload_start:payload_end]
+              pos = payload_end + 4
+
+              if chunk_type == b"IHDR":
+                  if length != 13:
+                      fail(f"{bg_path} has invalid IHDR length {length}")
+                  width, height = struct.unpack(">II", payload[:8])
+              elif chunk_type == b"pHYs":
+                  if length != 9:
+                      fail(f"{bg_path} has invalid pHYs length {length}")
+                  phys = struct.unpack(">IIB", payload)
+              elif chunk_type == b"IEND":
+                  saw_iend = True
+                  break
+
+          if not saw_iend or width is None or height is None:
+              fail(f"{bg_path} is missing IHDR or IEND chunk")
+          if (width, height) != (1320, 800):
+              fail(f"{bg_path} dimensions must be 1320x800, got {width}x{height}")
+          if phys is None:
+              fail(f"{bg_path} is missing required pHYs DPI chunk")
+          ppu_x, ppu_y, unit = phys
+          if unit != 1:
+              fail(f"{bg_path} pHYs unit must be 1 (meter), got {unit}")
+          dpi_x = ppu_x * 0.0254
+          dpi_y = ppu_y * 0.0254
+          if not (144.0 < dpi_x <= 145.0 and 144.0 < dpi_y <= 145.0):
+              fail(
+                  f"{bg_path} DPI must satisfy 144.0 < dpi <= 145.0 to avoid Finder scrollbar, "
+                  f"got ({dpi_x:.4f}, {dpi_y:.4f}) from pHYs=({ppu_x}, {ppu_y})"
+              )
+          print(f"OK: {bg_path} ({width}x{height}, {dpi_x:.2f}x{dpi_y:.2f} DPI, {len(png)} bytes)")
+
+          # 2. Verify Windows NSIS uncompressed 24-bit BMP images
+          def verify_bmp(path: str, expected_w: int, expected_h: int) -> None:
+              if not os.path.isfile(path):
+                  fail(f"Missing NSIS bitmap: {path}")
+              with open(path, "rb") as f:
+                  bmp = f.read()
+              if len(bmp) < 54 or bmp[:2] != b"BM":
+                  fail(f"{path} is not a valid BMP file (missing BM signature)")
+              dib_size = struct.unpack("<I", bmp[14:18])[0]
+              if dib_size < 40:
+                  fail(f"{path} has unsupported DIB header size {dib_size} (expected >= 40)")
+              w, h, planes, bpp, compression = struct.unpack("<iiHHI", bmp[18:34])
+              if w != expected_w or abs(h) != expected_h:
+                  fail(f"{path} dimensions must be {expected_w}x{expected_h}, got {w}x{abs(h)}")
+              if planes != 1 or bpp != 24 or compression != 0:
+                  fail(
+                      f"{path} must be uncompressed 24-bit BMP (planes=1, bpp=24, compression=0), "
+                      f"got planes={planes}, bpp={bpp}, compression={compression}"
+                  )
+              print(f"OK: {path} ({w}x{abs(h)}, {bpp}-bit uncompressed BMP, {len(bmp)} bytes)")
+
+          verify_bmp("desktop/src-tauri/nsis/sidebar.bmp", 164, 314)
+          verify_bmp("desktop/src-tauri/nsis/header.bmp", 150, 57)
+
+          # 3. Verify Windows installer/uninstaller icon exists and is non-empty
+          ico_path = "desktop/src-tauri/icons/icon.ico"
+          if not os.path.isfile(ico_path) or os.path.getsize(ico_path) == 0:
+              fail(f"Missing or empty icon file: {ico_path}")
+          print(f"OK: {ico_path} ({os.path.getsize(ico_path)} bytes)")
+          PY
+
       - name: Install frontend dependencies
         working-directory: desktop
         run: npm ci
@@ -196,8 +293,41 @@ jobs:
 
       - name: Build macOS DMG bundle (${{ matrix.label }})
         if: matrix.os == 'macos-latest'
+        shell: bash
         working-directory: desktop
-        run: npm run tauri build -- --target ${{ matrix.rust_target }} --bundles dmg
+        env:
+          TARGET: ${{ matrix.rust_target }}
+          TAURI_BUNDLER_DMG_IGNORE_CI: "true"
+        run: |
+          set -euo pipefail
+          max_attempts=3
+          for attempt in $(seq 1 "${max_attempts}"); do
+            echo "=== macOS DMG build attempt ${attempt}/${max_attempts} (${TARGET}) ==="
+            open -g -a Finder || true
+            sleep 2
+            for vol in /Volumes/"Profile Isolator"*; do
+              if [ -d "${vol}" ]; then
+                echo "Detaching stale volume: ${vol}"
+                hdiutil detach "${vol}" -force || true
+              fi
+            done
+            rm -f "src-tauri/target/${TARGET}/release/bundle/macos"/rw.*.dmg \
+                  "src-tauri/target/${TARGET}/release/bundle/dmg"/rw.*.dmg
+
+            if npm run tauri build -- --target "${TARGET}" --bundles dmg; then
+              exit 0
+            else
+              status=$?
+            fi
+
+            if [ "${attempt}" -lt "${max_attempts}" ]; then
+              echo "macOS DMG build attempt ${attempt} failed (exit ${status}); retrying in 5s..." >&2
+              sleep 5
+            else
+              echo "macOS DMG build failed after ${max_attempts} attempts (exit ${status})." >&2
+              exit "${status}"
+            fi
+          done
 
       - name: Build Windows portable exe & NSIS installer
         if: matrix.os == 'windows-latest'
@@ -228,11 +358,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist-preview
-          dmg=$(find "desktop/src-tauri/target/${TARGET}/release/bundle/dmg" -maxdepth 1 -type f -name '*.dmg' | sort | head -n 1)
+          dmg=$(find "desktop/src-tauri/target/${TARGET}/release/bundle/dmg" -maxdepth 1 -type f -name '*.dmg' ! -name 'rw.*.dmg' | sort | head -n 1)
           if [ -z "${dmg}" ]; then
             echo "No .dmg bundle found for ${TARGET}" >&2
             exit 1
           fi
+          bash scripts/verify-dmg.sh "${dmg}"
           cp "${dmg}" "dist-preview/ProfileIsolator-${LABEL}.dmg"
           ls -lh dist-preview/
 
