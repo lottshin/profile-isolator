@@ -1,8 +1,45 @@
-# Profile Isolator v2.0.0
+# Profile Isolator v2.0.1
 
-Cross-platform desktop manager for multi-provider AI CLI profile isolation — now supporting **5 AI coding CLIs** (**Codex CLI**, **Claude Code**, **Gemini CLI**, **OpenCode**, and **Qwen Code**) across **Windows, macOS, and Linux** with a ground-up UI & architecture overhaul.
+Native installer polish, macOS DMG release verification, and Homebrew Tap distribution for macOS — building on the v2.0.0 multi-OS release.
 
 ## Highlights
+
+- **Redesigned macOS `.dmg` installer window**: light porcelain Retina (`1320×800 @ 144.07 DPI`) background, symmetrical App → Applications drag layout (`660×428` window), offscreen `.VolumeIcon.icns`, and calibrated DPI to eliminate Finder's phantom scrollbar.
+- **Branded Windows NSIS installer**: custom `164×314` sidebar and `150×57` header bitmaps, matching installer/uninstaller icon, and automatic English / Simplified Chinese locale selection.
+- **CI & release hardening**: sets `TAURI_BUNDLER_DMG_IGNORE_CI=true` with Finder warmup/cleanup retries so macOS runners always apply Finder DMG styling, verified on every macOS build by `scripts/verify-dmg.sh` asserting `.DS_Store` and `.background/background.png` metadata.
+- **macOS Homebrew Tap distribution**: one-line install and upgrade that auto-detects Apple Silicon / Intel, verifies SHA-256, and clears `com.apple.quarantine` via `postflight_steps` for non-notarized community builds:
+  ```bash
+  brew install --cask lottshin/tap/profile-isolator
+  brew upgrade --cask profile-isolator
+  ```
+
+## Downloads
+
+| Platform | File | Notes |
+|----------|------|-------|
+| Windows (x64) | `ProfileIsolator.exe` | Portable single-file executable (requires WebView2; preinstalled on Windows 11) |
+| Windows (x64) | `ProfileIsolator-windows-x64-portable.zip` | Portable exe + quick-start readme |
+| Windows (x64) | `ProfileIsolator-windows-x64-setup.exe` | Branded NSIS installer (Start Menu & uninstaller) |
+| macOS (Apple Silicon) | `ProfileIsolator-macos-aarch64.dmg` | M1 / M2 / M3 / M4 Macs |
+| macOS (Intel) | `ProfileIsolator-macos-x86_64.dmg` | Intel x86_64 Macs |
+| Linux (x86_64) | `ProfileIsolator-linux-x86_64.AppImage` | Portable AppImage (glibc 2.35+) |
+| Linux (x86_64) | `ProfileIsolator-linux-x86_64.deb` | Debian / Ubuntu package |
+| All platforms | `SHA256SUMS.txt` | Unified SHA-256 checksums |
+
+## Notes
+
+- **macOS (Homebrew, recommended)**: install with `brew install --cask lottshin/tap/profile-isolator`; upgrade with `brew upgrade --cask profile-isolator`.
+- **macOS (manual `.dmg`)**: community builds are not Apple-notarized — drag the app to `/Applications` and run `xattr -cr "/Applications/Profile Isolator.app"` before first launch.
+- **Linux AppImage**: run `chmod +x ProfileIsolator-linux-x86_64.AppImage && ./ProfileIsolator-linux-x86_64.AppImage`.
+- Close running AI CLI windows before renaming profiles or migrating profile directories.
+- Never commit `auth.json`, `.credentials.json`, `.env`, or live API keys.
+- Source: https://github.com/lottshin/profile-isolator
+
+---
+
+## Profile Isolator v2.0.0
+
+Cross-platform desktop manager for multi-provider AI CLI profile isolation — supporting **5 AI coding CLIs** (**Codex CLI**, **Claude Code**, **Gemini CLI**, **OpenCode**, and **Qwen Code**) across **Windows, macOS, and Linux** with a ground-up UI & architecture overhaul.
 
 ### 5 First-Class AI CLIs + Multi-Env Isolation
 - **Codex CLI** (`CODEX_HOME`): `config.toml` (with `cli_auth_credentials_store = "file"` default & toggle) + `auth.json`, explicit `Isolated` / `Project view` / `Shared` session policy, `.sandbox-bin` relocation, and strict `state_5.sqlite` & `.codex-global-state.json` isolation.
@@ -36,24 +73,3 @@ Cross-platform desktop manager for multi-provider AI CLI profile isolation — n
 - **Atomic file writes & hardened backend**: crash-safe temp-file + `fsync` writes with `0600` secret permissions on Unix, parallel timeout-bounded CLI probing across all 5 engines, OpenCode Windows auth fallback import, least-privilege Tauri capabilities, and LTO + symbol-stripped release builds.
 - **Modular architecture & automated testing**: decomposed frontend hooks/parsers/engine forms with lazy code-splitting (keeping `mockApi` out of production Tauri bundles), plus **Vitest** (`npm test`) and **Rust** (`cargo test --locked`) unit test suites verified in unified multi-OS CI (`ci.yml` + `release.yml` with `SHA256SUMS.txt`).
 - **Legacy cleanup**: removed unmaintained Gen-1 PowerShell scripts (`cx*.ps1`, `*.cmd`, `install.ps1`) and Gen-2 Python GUI (`app/`, `build_exe.py`). Historical legacy scripts remain preserved in git tag [`v1.0.8`](https://github.com/lottshin/profile-isolator/tree/v1.0.8).
-
-## Downloads
-
-| Platform | File | Notes |
-|----------|------|-------|
-| Windows (x64) | `ProfileIsolator.exe` | Portable single-file executable (requires WebView2; preinstalled on Windows 11) |
-| Windows (x64) | `ProfileIsolator-windows-x64-portable.zip` | Portable exe + quick-start readme |
-| Windows (x64) | `ProfileIsolator-windows-x64-setup.exe` | NSIS installer (Start Menu & uninstaller) |
-| macOS (Apple Silicon) | `ProfileIsolator-macos-aarch64.dmg` | M1 / M2 / M3 / M4 Macs |
-| macOS (Intel) | `ProfileIsolator-macos-x86_64.dmg` | Intel x86_64 Macs |
-| Linux (x86_64) | `ProfileIsolator-linux-x86_64.AppImage` | Portable AppImage (glibc 2.35+) |
-| Linux (x86_64) | `ProfileIsolator-linux-x86_64.deb` | Debian / Ubuntu package |
-| All platforms | `SHA256SUMS.txt` | Unified SHA-256 checksums |
-
-## Notes
-
-- **macOS (unsigned build)**: if Gatekeeper blocks first launch, move the app to `/Applications` and run `xattr -cr "/Applications/Profile Isolator.app"` (or Right-click → Open).
-- **Linux AppImage**: run `chmod +x ProfileIsolator-linux-x86_64.AppImage && ./ProfileIsolator-linux-x86_64.AppImage`.
-- Close running AI CLI windows before renaming profiles or migrating profile directories.
-- Never commit `auth.json`, `.credentials.json`, `.env`, or live API keys.
-- Source: https://github.com/lottshin/profile-isolator

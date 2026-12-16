@@ -434,12 +434,20 @@ jobs:
             echo '| Linux (x86_64) | `ProfileIsolator-linux-x86_64.deb` | Debian / Ubuntu package |'
             echo '| All platforms | `SHA256SUMS.txt` | Unified SHA-256 checksums |'
             echo ""
+            echo "### macOS (Homebrew)"
+            echo ""
+            echo '```bash'
+            echo 'brew install --cask lottshin/tap/profile-isolator'
+            echo '```'
+            echo ""
+            echo 'Auto-detects Apple Silicon / Intel, verifies SHA-256, and clears macOS `com.apple.quarantine` via `postflight_steps`. Upgrade with `brew upgrade --cask profile-isolator`.'
+            echo ""
             echo "### Platform Notes"
             echo ""
             echo "- **Windows**: Portable exe needs no installation; NSIS setup is optional."
-            echo '- **macOS**: Unsigned build — if Gatekeeper blocks first launch, move the app to `/Applications` and run `xattr -cr "/Applications/Profile Isolator.app"` (or Right-click → Open).'
+            echo '- **macOS (manual `.dmg`)**: Community builds are not Apple-notarized — move the app to `/Applications` and run `xattr -cr "/Applications/Profile Isolator.app"` before first launch.'
             echo '- **Linux**: For AppImage run `chmod +x ProfileIsolator-linux-x86_64.AppImage && ./ProfileIsolator-linux-x86_64.AppImage`; for `.deb` run `sudo apt install ./ProfileIsolator-linux-x86_64.deb`.'
-            echo "- Close running Codex / Claude Code windows before renaming profiles or migrating profile directories."
+            echo "- Close running AI CLI windows before renaming profiles or migrating profile directories."
             echo ""
             echo "### Verify Checksums"
             echo ""
@@ -485,3 +493,105 @@ jobs:
             gh release create "${CREATE_ARGS[@]}"
           fi
           gh release view "${TAG}" --json url,tagName,assets
+
+      - name: Update Homebrew Tap (optional)
+        if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
+            echo "HOMEBREW_TAP_TOKEN secret not configured; skipping lottshin/homebrew-tap sync."
+            exit 0
+          fi
+
+          VERSION="${TAG#v}"
+          if [ -z "${VERSION}" ]; then
+            echo "Unable to determine version from TAG=${TAG}" >&2
+            exit 1
+          fi
+
+          if [ ! -f "dist-release/SHA256SUMS.txt" ]; then
+            echo "dist-release/SHA256SUMS.txt not found" >&2
+            exit 1
+          fi
+
+          ARM_SHA=$(awk '{ f=$2; sub(/^\*/, "", f); if (f == "ProfileIsolator-macos-aarch64.dmg") { print $1; exit } }' dist-release/SHA256SUMS.txt)
+          INTEL_SHA=$(awk '{ f=$2; sub(/^\*/, "", f); if (f == "ProfileIsolator-macos-x86_64.dmg") { print $1; exit } }' dist-release/SHA256SUMS.txt)
+          ARM_SHA="${ARM_SHA,,}"
+          INTEL_SHA="${INTEL_SHA,,}"
+
+          if [[ ! "${ARM_SHA}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Invalid or missing SHA-256 for ProfileIsolator-macos-aarch64.dmg" >&2
+            exit 1
+          fi
+          if [[ ! "${INTEL_SHA}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Invalid or missing SHA-256 for ProfileIsolator-macos-x86_64.dmg" >&2
+            exit 1
+          fi
+
+          TAP_DIR="$(mktemp -d)"
+          trap 'rm -rf "${TAP_DIR}"' EXIT
+
+          git clone --depth 1 --branch main "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/lottshin/homebrew-tap.git" "${TAP_DIR}"
+          mkdir -p "${TAP_DIR}/Casks"
+
+          cat <<EOF > "${TAP_DIR}/Casks/profile-isolator.rb"
+          cask "profile-isolator" do
+            arch arm: "aarch64", intel: "x86_64"
+
+            version "${VERSION}"
+            sha256 arm:   "${ARM_SHA}",
+                   intel: "${INTEL_SHA}"
+
+            url "https://github.com/lottshin/profile-isolator/releases/download/v#{version}/ProfileIsolator-macos-#{arch}.dmg"
+            name "Profile Isolator"
+            desc "Isolated config and credential profiles for AI coding CLIs"
+            homepage "https://github.com/lottshin/profile-isolator"
+
+            livecheck do
+              url :url
+              strategy :github_latest
+            end
+
+            depends_on :macos
+
+            app "Profile Isolator.app"
+
+            postflight_steps do
+              run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/Profile Isolator.app"]
+            end
+
+            uninstall quit: "com.newgod.aicliprofileisolator"
+
+            zap trash: [
+              "~/Library/Application Support/com.newgod.aicliprofileisolator",
+              "~/Library/Caches/com.newgod.aicliprofileisolator",
+              "~/Library/HTTPStorages/com.newgod.aicliprofileisolator",
+              "~/Library/Preferences/com.newgod.aicliprofileisolator.plist",
+              "~/Library/Saved Application State/com.newgod.aicliprofileisolator.savedState",
+              "~/Library/WebKit/com.newgod.aicliprofileisolator",
+            ]
+
+            caveats <<~EOS
+              Profile Isolator is not yet Apple-notarized. After Homebrew verifies the
+              SHA-256 checksum above, this cask clears the macOS quarantine attribute on
+              #{appdir}/Profile Isolator.app so it can launch directly.
+            EOS
+          end
+          EOF
+
+          cd "${TAP_DIR}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add Casks/profile-isolator.rb
+          if git diff --cached --quiet; then
+            echo "Casks/profile-isolator.rb is already up to date for ${VERSION}; skipping push."
+            exit 0
+          fi
+
+          git commit -m "profile-isolator ${VERSION}"
+          git push origin main
+          echo "Updated lottshin/homebrew-tap to profile-isolator ${VERSION}."
