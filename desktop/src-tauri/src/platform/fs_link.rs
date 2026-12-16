@@ -501,6 +501,12 @@ impl Drop for TempFileGuard {
 /// - On Windows, safely handles existing targets with retry + backup-swap fallback.
 /// - Always removes the temporary file if any step fails.
 pub fn write_file_atomic(path: &Path, content: &[u8], sensitive: bool) -> AppResult<()> {
+    if fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+        return Err(AppError::from(std::io::Error::new(
+            std::io::ErrorKind::IsADirectory,
+            format!("Cannot overwrite directory with file: {}", path.display()),
+        )));
+    }
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
@@ -577,6 +583,12 @@ pub fn write_file_atomic(path: &Path, content: &[u8], sensitive: bool) -> AppRes
 
 #[cfg(windows)]
 fn replace_file_windows(tmp_path: &Path, dst: &Path) -> std::io::Result<()> {
+    if fs::symlink_metadata(dst).is_ok_and(|m| m.is_dir()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::IsADirectory,
+            format!("Cannot overwrite directory with file: {}", dst.display()),
+        ));
+    }
     let Err(first_err) = fs::rename(tmp_path, dst) else {
         return Ok(());
     };
