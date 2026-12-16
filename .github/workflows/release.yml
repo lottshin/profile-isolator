@@ -445,7 +445,7 @@ jobs:
             echo "### Platform Notes"
             echo ""
             echo "- **Windows**: Portable exe needs no installation; NSIS setup is optional."
-            echo '- **macOS (manual `.dmg`)**: Community builds are not Apple-notarized — move the app to `/Applications` and run `xattr -cr "/Applications/Profile Isolator.app"` before first launch.'
+            echo '- **macOS (manual `.dmg`)**: Ad-hoc signed, not Apple-notarized — drag to `/Applications` and click **System Settings → Privacy & Security → Open Anyway**, or run `xattr -cr "/Applications/Profile Isolator.app"`.'
             echo '- **Linux**: For AppImage run `chmod +x ProfileIsolator-linux-x86_64.AppImage && ./ProfileIsolator-linux-x86_64.AppImage`; for `.deb` run `sudo apt install ./ProfileIsolator-linux-x86_64.deb`.'
             echo "- Close running AI CLI windows before renaming profiles or migrating profile directories."
             echo ""

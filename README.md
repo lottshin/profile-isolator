@@ -101,7 +101,7 @@
   # 升级
   brew upgrade --cask profile-isolator
   ```
-- **macOS（手动 `.dmg`）**：直接下载 `.dmg` 并将应用拖入 `/Applications` 后，首次启动前执行以下命令解除隔离属性：
+- **macOS（手动 `.dmg`）**：安装包已做 ad-hoc 封包签名，但开源构建未经过 Apple 付费公证；首次拖入 `/Applications` 打开时，可在 **系统设置 → 隐私与安全性 → 仍要打开** 直接放行，或在终端执行：
   ```bash
   xattr -cr "/Applications/Profile Isolator.app"
   ```
