@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "$#" -ne 1 ] || [ -z "${1:-}" ]; then
+  echo "Usage: $0 <path/to/file.dmg>" >&2
+  exit 1
+fi
+
+DMG_PATH="$1"
+if [ ! -f "$DMG_PATH" ]; then
+  echo "ERROR: DMG file not found: $DMG_PATH" >&2
+  exit 1
+fi
+
+MNT=""
+cleanup() {
+  if [ -n "${MNT:-}" ] && [ -d "$MNT" ]; then
+    hdiutil detach "$MNT" -force >/dev/null 2>&1 || true
+    rmdir "$MNT" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+
+MNT="$(mktemp -d)"
+echo "Verifying DMG: $DMG_PATH"
+echo "Mounting read-only at: $MNT"
+hdiutil attach -readonly -nobrowse -mountpoint "$MNT" "$DMG_PATH"
+
+echo "=== DMG root listing ($MNT) ==="
+ls -la "$MNT"
+
+APP_DIR="$MNT/Profile Isolator.app"
+if [ ! -d "$APP_DIR" ]; then
+  echo "ERROR: Expected app bundle directory missing: $APP_DIR" >&2
+  exit 1
+fi
+
+APPLICATIONS_LINK="$MNT/Applications"
+if [ ! -L "$APPLICATIONS_LINK" ]; then
+  echo "ERROR: Expected /Applications symlink missing: $APPLICATIONS_LINK" >&2
+  exit 1
+fi
+LINK_TARGET="$(readlink "$APPLICATIONS_LINK")"
+if [ "$LINK_TARGET" != "/Applications" ]; then
+  echo "ERROR: Expected $APPLICATIONS_LINK -> /Applications, got: $LINK_TARGET" >&2
+  exit 1
+fi
+
+BG_FILE="$MNT/.background/background.png"
+if [ ! -f "$BG_FILE" ] || [ ! -s "$BG_FILE" ]; then
+  echo "ERROR: Expected non-empty DMG background missing: $BG_FILE" >&2
+  exit 1
+fi
+
+DS_STORE="$MNT/.DS_Store"
+if [ ! -f "$DS_STORE" ] || [ ! -s "$DS_STORE" ]; then
+  echo "ERROR: Expected non-empty .DS_Store missing (Finder styling was likely skipped): $DS_STORE" >&2
+  exit 1
+fi
+
+python3 - "$DS_STORE" "$BG_FILE" <<'PY'
+import os
+import sys
+
+ds_store_path, bg_path = sys.argv[1], sys.argv[2]
+
+ds_size = os.path.getsize(ds_store_path)
+bg_size = os.path.getsize(bg_path)
+print(f".DS_Store size: {ds_size} bytes")
+print(f".background/background.png size: {bg_size} bytes")
+
+with open(ds_store_path, "rb") as f:
+    data = f.read()
+
+required_tokens = [
+    "background.png",
+    "Profile Isolator.app",
+    "Applications",
+]
+
+missing = []
+for token in required_tokens:
+    ascii_hit = token.encode("ascii") in data
+    utf16be_hit = token.encode("utf-16-be") in data
+    if not (ascii_hit or utf16be_hit):
+        missing.append(token)
+    else:
+        encodings = [
+            enc
+            for enc, hit in (("ascii", ascii_hit), ("utf-16-be", utf16be_hit))
+            if hit
+        ]
+        print(f"OK: .DS_Store contains {token!r} ({', '.join(encodings)})")
+
+if missing:
+    print(
+        f"ERROR: .DS_Store is missing expected Finder metadata tokens: {missing}",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+PY
+
+echo "DMG verification passed: $DMG_PATH"

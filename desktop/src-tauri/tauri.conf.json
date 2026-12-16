@@ -32,23 +32,29 @@
     "windows": {
       "nsis": {
         "installMode": "currentUser",
-        "displayLanguageSelector": false
+        "languages": ["English", "SimpChinese"],
+        "displayLanguageSelector": false,
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "headerImage": "nsis/header.bmp",
+        "sidebarImage": "nsis/sidebar.bmp"
       }
     },
     "macOS": {
       "minimumSystemVersion": "11.0",
       "dmg": {
-        "appPosition": {
-          "x": 180,
-          "y": 170
-        },
-        "applicationFolderPosition": {
-          "x": 480,
-          "y": 170
-        },
+        "background": "dmg/background.png",
         "windowSize": {
           "width": 660,
-          "height": 400
+          "height": 428
+        },
+        "appPosition": {
+          "x": 185,
+          "y": 216
+        },
+        "applicationFolderPosition": {
+          "x": 475,
+          "y": 216
         }
       }
     },

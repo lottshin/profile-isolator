@@ -202,21 +202,56 @@ jobs:
         run: npm ci
 
       - name: Build macOS DMG (${{ matrix.target }})
+        shell: bash
         working-directory: desktop
-        run: npm run tauri build -- --target ${{ matrix.target }} --bundles dmg
+        env:
+          TARGET: ${{ matrix.target }}
+          TAURI_BUNDLER_DMG_IGNORE_CI: "true"
+        run: |
+          set -euo pipefail
+          max_attempts=3
+          for attempt in $(seq 1 "${max_attempts}"); do
+            echo "=== macOS DMG build attempt ${attempt}/${max_attempts} (${TARGET}) ==="
+            open -g -a Finder || true
+            sleep 2
+            for vol in /Volumes/"Profile Isolator"*; do
+              if [ -d "${vol}" ]; then
+                echo "Detaching stale volume: ${vol}"
+                hdiutil detach "${vol}" -force || true
+              fi
+            done
+            rm -f "src-tauri/target/${TARGET}/release/bundle/macos"/rw.*.dmg \
+                  "src-tauri/target/${TARGET}/release/bundle/dmg"/rw.*.dmg
+
+            if npm run tauri build -- --target "${TARGET}" --bundles dmg; then
+              exit 0
+            else
+              status=$?
+            fi
+
+            if [ "${attempt}" -lt "${max_attempts}" ]; then
+              echo "macOS DMG build attempt ${attempt} failed (exit ${status}); retrying in 5s..." >&2
+              sleep 5
+            else
+              echo "macOS DMG build failed after ${max_attempts} attempts (exit ${status})." >&2
+              exit "${status}"
+            fi
+          done
 
       - name: Stage macOS release asset
+        shell: bash
         env:
           TARGET: ${{ matrix.target }}
           ARCH_LABEL: ${{ matrix.arch_label }}
         run: |
           set -euo pipefail
           mkdir -p dist-release
-          dmg=$(find "desktop/src-tauri/target/${TARGET}/release/bundle/dmg" -maxdepth 1 -type f -name '*.dmg' | sort | head -n 1)
+          dmg=$(find "desktop/src-tauri/target/${TARGET}/release/bundle/dmg" -maxdepth 1 -type f -name '*.dmg' ! -name 'rw.*.dmg' | sort | head -n 1)
           if [ -z "${dmg}" ]; then
             echo "No .dmg bundle found for ${TARGET}" >&2
             exit 1
           fi
+          bash scripts/verify-dmg.sh "${dmg}"
           cp "${dmg}" "dist-release/ProfileIsolator-macos-${ARCH_LABEL}.dmg"
           ls -lh dist-release/
 
