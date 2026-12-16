@@ -1,23 +1,59 @@
-# Profile Isolator v1.0.0
+# Profile Isolator v2.0.0
 
-Windows desktop tool for **Codex** and **Claude Code** profile isolation.
+Cross-platform desktop manager for multi-provider AI CLI profile isolation — now supporting **5 AI coding CLIs** (**Codex CLI**, **Claude Code**, **Gemini CLI**, **OpenCode**, and **Qwen Code**) across **Windows, macOS, and Linux** with a ground-up UI & architecture overhaul.
 
 ## Highlights
 
-- Isolate providers / API keys / configs per profile (`CODEX_HOME` / `CLAUDE_CONFIG_DIR`)
-- Shared sessions for cross-provider `resume`
-- Move Codex + Claude profile trees together under one parent folder
-- Rename, **duplicate**, and drag-reorder profiles
-- Working directory **remembered per profile**
-- Fast Launch (cached CLI path); custom scrollbars; native folder picker
-- Cache & storage tools (inspect / clean sandbox, no auto-clean of sessions)
+### 5 First-Class AI CLIs + Multi-Env Isolation
+- **Codex CLI** (`CODEX_HOME`): `config.toml` (with `cli_auth_credentials_store = "file"` default & toggle) + `auth.json`, explicit `Isolated` / `Project view` / `Shared` session policy, `.sandbox-bin` relocation, and strict `state_5.sqlite` & `.codex-global-state.json` isolation.
+- **Claude Code** (`CLAUDE_CONFIG_DIR`): `settings.json` (`ANTHROPIC_*` env + Opus/Sonnet/Haiku tier overrides) + `.credentials.json` (MCP OAuth), explicit `Isolated` / `Shared` `projects/` policy.
+- **Gemini CLI** (`GEMINI_CLI_HOME`): nested `.gemini/settings.json` + `.gemini/.env` (`GEMINI_API_KEY`, `GOOGLE_GEMINI_BASE_URL`), `.env` syntax validation & secret masking, and `~/.gemini` import / `.gemini/tmp` session policy.
+- **OpenCode** (`OPENCODE_CONFIG_DIR` + `XDG_CONFIG_HOME` / `XDG_DATA_HOME` / `XDG_STATE_HOME` / `XDG_CACHE_HOME`): JSONC-tolerant `opencode.json` + `data/opencode/auth.json`, full 5-var XDG multi-env injection across all OS terminal launchers, cleanable `cache/` storage, and strict per-profile `opencode.db` SQLite isolation.
+- **Qwen Code** (`QWEN_HOME`): `settings.json` + `.env` (`DASHSCOPE_API_KEY` / `OPENAI_API_KEY`, `OPENAI_BASE_URL`), DashScope/OpenRouter presets, `.env` validation & masking, and `~/.qwen` import.
 
-## Download
+### Hardened Isolation Guarantees
+- **Launch-time conflicting env var scrubbing**: unsets conflicting host API key, base URL, and override variables per engine across POSIX (`unset`), PowerShell (`Remove-Item Env:`), `cmd.exe` (`set KEY=`), and copied env commands; toggleable in **Settings → Isolation** (default ON).
+- **Explicit per-profile `sessionPolicy`**: stored in `.profile-meta.json` (`Isolated` / `Project view` / `Shared`); `Isolated` profiles never auto-link on launch, and Codex session promotion runs under a `.promote.lock` file lock with atomic temp-sibling renames.
+- **Codex file-isolated credentials**: fresh stubs default to `cli_auth_credentials_store = "file"` with an Inspector toggle and keyring warning to keep OAuth/login state isolated per profile.
+- **Diagnostics Isolation Health audit**: checks host conflicting env var names (never exposing values), Codex `keyring`/`auto` credential stores, cross-volume session links, project-dir override files (`.env`, `.claude/settings.local.json`, etc.), and missing root `.gitignore`.
+- **Auto root `.gitignore` & concurrent Warp safety**: automatically adds a `*` `.gitignore` in profile roots on create/list/migrate, and writes unique per-launch macOS Warp configs with stale-file pruning.
 
-- `ProfileIsolator.exe` — run directly (WebView2 required; usually preinstalled on Win11)
+### Full Multi-OS Support (Windows, macOS, Linux)
+- **Native OS integration**: cross-platform home/path resolution, OS-aware file manager reveal (`Explorer` / `Finder` / `xdg-open`), native macOS overlay titlebar traffic lights, and OS-native keyboard shortcut hints (`⌘` vs `Ctrl`).
+- **Multi-OS terminal picker & multi-env launchers**: detects and launches Windows Terminal, PowerShell 7, Windows PowerShell, cmd; macOS iTerm2, Ghostty, Warp, Kitty, Alacritty, WezTerm, Terminal.app; Linux `$TERMINAL`, GNOME Terminal, Konsole, Kitty, Alacritty, WezTerm, Ghostty, Foot, xfce4-terminal, Tilix, xterm — plus custom launch templates.
+- **CLI availability diagnostics**: detects installed `codex`, `claude`, `gemini`, `opencode`, and `qwen` binaries and versions across standard OS install paths (including Homebrew, nvm, fnm, Volta, Bun, npm-global).
+- **Cross-platform session sharing & SQLite guards**: uses NTFS junctions on Windows and POSIX symlinks on macOS/Linux while strictly isolating `state_5.sqlite` and `opencode.db` (plus `-shm`/`-wal`/`-journal`) across all platforms and auto-detaching legacy links on launch.
+
+### UI & Workflow Overhaul
+- **Light / Dark theme & native framing**: follows your OS appearance automatically on first launch, with a `Light ↔ Dark` toggle and `English / 简体中文` switcher in the left rail footer.
+- **Official brand SVG icons (including 2026 Codex logo)**: vector marks for Codex, Claude Code, Gemini CLI, OpenCode, and Qwen Code across tabs, profile cards, inspector headers, the 5-CLI New Profile picker, Sessions & Storage, and Diagnostics.
+- **Direct 5-CLI Launchpad Tabs & Cross-CLI Search**: focused 5-CLI switcher (`Codex | Claude Code | Gemini CLI | OpenCode | Qwen Code`, persisted across sessions) with instant **`⌘1–⌘5` / `Alt+1–5`** tab switching, **`⌘N` / `Ctrl+N`** pre-selected creation, an active-CLI context bar (clickable root path + missing-CLI diagnostic chip + shared project folder + terminal picker), and **`⌘K` / `Ctrl+K` cross-CLI search** with clickable `"Also matched in: …"` jump chips.
+- **OS-Aware Env Commands & Isolated Shell**: **Copy env command** (POSIX single-quoted or Windows PowerShell `$env:` syntax, with env scrubbing and all 5 OpenCode XDG/config vars) and **Open isolated terminal** available directly from every card's edge-aware `⋯` menu and the Inspector Drawer's **Launch split-button**.
+- **Right Slide-Over Inspector Drawer**: tailored **Visual Setup** forms for all 5 CLIs (active Preset highlighting that keeps API keys intact, Base URL & Model, inline API Key reveal/copy, Codex `cli_auth_credentials_store = "file"` toggle, WorkDir chips & clickable `Needs setup` jump, CLI Arguments, Terminal override, segmented Session Policy controls), live client-side profile name validation, **Raw Files** editor (`TOML / JSON / JSONC / .env`) with secret masking & masked-overwrite guards, and unsaved-changes confirmation dialogs across card/CLI/view switches and Escape.
+- **Dedicated Views**: **Sessions & Storage** (active CLIs prioritized with collapsible empty CLIs, Share All Sessions, cache cleanup, Codex `.sandbox-bin` relocation, and live directory preview for unified root migration), **Diagnostics** (Isolation Health audit card, per-CLI refresh, quick Doctor switch, detected terminals, copyable reports), and **Settings** (Light/Dark, language, Isolation env-scrubbing switch, default terminal).
+
+### Engineering, Reliability & CI Modernization
+- **Atomic file writes & hardened backend**: crash-safe temp-file + `fsync` writes with `0600` secret permissions on Unix, parallel timeout-bounded CLI probing across all 5 engines, OpenCode Windows auth fallback import, least-privilege Tauri capabilities, and LTO + symbol-stripped release builds.
+- **Modular architecture & automated testing**: decomposed frontend hooks/parsers/engine forms with lazy code-splitting (keeping `mockApi` out of production Tauri bundles), plus **Vitest** (`npm test`) and **Rust** (`cargo test --locked`) unit test suites verified in unified multi-OS CI (`ci.yml` + `release.yml` with `SHA256SUMS.txt`).
+- **Legacy cleanup**: removed unmaintained Gen-1 PowerShell scripts (`cx*.ps1`, `*.cmd`, `install.ps1`) and Gen-2 Python GUI (`app/`, `build_exe.py`). Historical legacy scripts remain preserved in git tag [`v1.0.8`](https://github.com/lottshin/profile-isolator/tree/v1.0.8).
+
+## Downloads
+
+| Platform | File | Notes |
+|----------|------|-------|
+| Windows (x64) | `ProfileIsolator.exe` | Portable single-file executable (requires WebView2; preinstalled on Windows 11) |
+| Windows (x64) | `ProfileIsolator-windows-x64-portable.zip` | Portable exe + quick-start readme |
+| Windows (x64) | `ProfileIsolator-windows-x64-setup.exe` | NSIS installer (Start Menu & uninstaller) |
+| macOS (Apple Silicon) | `ProfileIsolator-macos-aarch64.dmg` | M1 / M2 / M3 / M4 Macs |
+| macOS (Intel) | `ProfileIsolator-macos-x86_64.dmg` | Intel x86_64 Macs |
+| Linux (x86_64) | `ProfileIsolator-linux-x86_64.AppImage` | Portable AppImage (glibc 2.35+) |
+| Linux (x86_64) | `ProfileIsolator-linux-x86_64.deb` | Debian / Ubuntu package |
+| All platforms | `SHA256SUMS.txt` | Unified SHA-256 checksums |
 
 ## Notes
 
-- Close running Codex / Claude windows before renaming profiles or moving profile folders
-- Do not commit `auth.json` / real API keys when sharing configs
+- **macOS (unsigned build)**: if Gatekeeper blocks first launch, move the app to `/Applications` and run `xattr -cr "/Applications/Profile Isolator.app"` (or Right-click → Open).
+- **Linux AppImage**: run `chmod +x ProfileIsolator-linux-x86_64.AppImage && ./ProfileIsolator-linux-x86_64.AppImage`.
+- Close running AI CLI windows before renaming profiles or migrating profile directories.
+- Never commit `auth.json`, `.credentials.json`, `.env`, or live API keys.
 - Source: https://github.com/lottshin/profile-isolator

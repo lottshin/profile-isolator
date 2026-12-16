@@ -1,8 +1,8 @@
 [package]
 name = "ai_cli_profile_isolator"
-version = "1.0.8"
-description = "Codex + Claude Code profile isolator"
-authors = ["you"]
+version = "2.0.0"
+description = "Cross-platform profile isolator for Codex CLI, Claude Code, Gemini CLI, OpenCode, and Qwen Code"
+authors = ["Profile Isolator Contributors"]
 edition = "2021"
 
 [[bin]]
@@ -25,3 +25,12 @@ serde_json = "1"
 regex = "1"
 walkdir = "2"
 thiserror = "2"
+dirs = "6"
+dunce = "1"
+shlex = "2"
+toml = "0.8"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

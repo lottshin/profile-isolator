@@ -1,31 +1,33 @@
-// Force custom scrollbars on WebView2 (covers textarea.editor — the real scroller)
+// Consistent subtle scrollbars across WebView2 (Windows), WebKit (macOS), and WebKitGTK (Linux).
+// Targets generic scrollable containers ([data-scroll], textarea, pre) without coupling to legacy classes.
 (function () {
   var css =
-    ".list,.pane,.cache-list,textarea.editor{scrollbar-width:thin!important;}" +
-    ".list::-webkit-scrollbar,.pane::-webkit-scrollbar,.cache-list::-webkit-scrollbar,textarea.editor::-webkit-scrollbar{width:8px!important;height:8px!important;}" +
-    ".list::-webkit-scrollbar-track,.pane::-webkit-scrollbar-track,.cache-list::-webkit-scrollbar-track,textarea.editor::-webkit-scrollbar-track{background:transparent!important;}" +
-    ".list::-webkit-scrollbar-thumb,.pane::-webkit-scrollbar-thumb,.cache-list::-webkit-scrollbar-thumb,textarea.editor::-webkit-scrollbar-thumb{" +
-    "background:rgba(0,0,0,.16)!important;border-radius:99px!important;border:2px solid transparent!important;background-clip:padding-box!important;}" +
-    ".list::-webkit-scrollbar-thumb:hover,.pane::-webkit-scrollbar-thumb:hover,.cache-list::-webkit-scrollbar-thumb:hover,textarea.editor::-webkit-scrollbar-thumb:hover{" +
-    "background:rgba(0,0,0,.28)!important;border:2px solid transparent!important;background-clip:padding-box!important;}" +
-    ":root[data-theme=dark] .list::-webkit-scrollbar-thumb,:root[data-theme=dark] .pane::-webkit-scrollbar-thumb," +
-    ":root[data-theme=dark] .cache-list::-webkit-scrollbar-thumb,:root[data-theme=dark] textarea.editor::-webkit-scrollbar-thumb{" +
-    "background:rgba(255,255,255,.16)!important;border:2px solid transparent!important;background-clip:padding-box!important;}" +
-    ":root[data-theme=dark] .list::-webkit-scrollbar-thumb:hover,:root[data-theme=dark] .pane::-webkit-scrollbar-thumb:hover," +
-    ":root[data-theme=dark] .cache-list::-webkit-scrollbar-thumb:hover,:root[data-theme=dark] textarea.editor::-webkit-scrollbar-thumb:hover{" +
-    "background:rgba(255,255,255,.28)!important;border:2px solid transparent!important;background-clip:padding-box!important;}";
+    "[data-scroll],textarea,pre{scrollbar-width:thin;}" +
+    "[data-scroll]::-webkit-scrollbar,textarea::-webkit-scrollbar,pre::-webkit-scrollbar{width:8px;height:8px;}" +
+    "[data-scroll]::-webkit-scrollbar-track,textarea::-webkit-scrollbar-track,pre::-webkit-scrollbar-track{background:transparent;}" +
+    "[data-scroll]::-webkit-scrollbar-thumb,textarea::-webkit-scrollbar-thumb,pre::-webkit-scrollbar-thumb{" +
+    "background:rgba(15,23,42,0.18);border-radius:99px;border:2px solid transparent;background-clip:padding-box;}" +
+    "[data-scroll]::-webkit-scrollbar-thumb:hover,textarea::-webkit-scrollbar-thumb:hover,pre::-webkit-scrollbar-thumb:hover{" +
+    "background:rgba(15,23,42,0.32);border:2px solid transparent;background-clip:padding-box;}" +
+    ':root[data-theme="dark"] [data-scroll]::-webkit-scrollbar-thumb,' +
+    ':root[data-theme="dark"] textarea::-webkit-scrollbar-thumb,' +
+    ':root[data-theme="dark"] pre::-webkit-scrollbar-thumb{' +
+    "background:rgba(226,232,240,0.16);border-radius:99px;border:2px solid transparent;background-clip:padding-box;}" +
+    ':root[data-theme="dark"] [data-scroll]::-webkit-scrollbar-thumb:hover,' +
+    ':root[data-theme="dark"] textarea::-webkit-scrollbar-thumb:hover,' +
+    ':root[data-theme="dark"] pre::-webkit-scrollbar-thumb:hover{' +
+    "background:rgba(226,232,240,0.28);border:2px solid transparent;background-clip:padding-box;}";
+
   function inject() {
     if (document.getElementById("pi-scrollbar-fix")) return;
-    var s = document.createElement("style");
-    s.id = "pi-scrollbar-fix";
-    s.textContent = css;
-    (document.head || document.documentElement).appendChild(s);
+    var style = document.createElement("style");
+    style.id = "pi-scrollbar-fix";
+    style.textContent = css;
+    (document.head || document.documentElement).appendChild(style);
   }
+
   inject();
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", inject);
   }
-  // Re-inject after React paints
-  setTimeout(inject, 50);
-  setTimeout(inject, 300);
 })();

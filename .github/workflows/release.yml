@@ -1,0 +1,452 @@
+# Build and publish multi-OS release bundles (Windows, macOS, Linux) with unified SHA256SUMS.txt.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional existing tag to attach assets to (e.g. v2.0.0). Leave empty to only upload workflow artifacts."
+        required: false
+        default: ""
+      with_installer:
+        description: "Build Windows NSIS installer (always enabled for version tags)."
+        type: boolean
+        required: false
+        default: true
+      prerelease:
+        description: "Mark GitHub Release as a pre-release (auto-detected if tag contains '-')."
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CI: true
+
+jobs:
+  verify:
+    name: Verify version metadata
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check version consistency
+        env:
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const pkg = JSON.parse(fs.readFileSync("desktop/package.json", "utf8")).version;
+            const tauri = JSON.parse(fs.readFileSync("desktop/src-tauri/tauri.conf.json", "utf8")).version;
+            const cargoText = fs.readFileSync("desktop/src-tauri/Cargo.toml", "utf8");
+            const m = cargoText.match(/^\[package\][\s\S]*?^version\s*=\s*"([^"]+)"/m);
+            const cargo = m ? m[1] : null;
+            console.log({ pkg, tauri, cargo, ref: process.env.GITHUB_REF });
+            if (!pkg || pkg !== tauri || pkg !== cargo) {
+              console.error("Version mismatch across package.json, tauri.conf.json, and Cargo.toml");
+              process.exit(1);
+            }
+            if ((process.env.GITHUB_REF || "").startsWith("refs/tags/v")) {
+              const tagVersion = (process.env.GITHUB_REF_NAME || "").replace(/^v/, "");
+              if (tagVersion !== pkg) {
+                console.error(`Tag version (${tagVersion}) does not match package version (${pkg})`);
+                process.exit(1);
+              }
+            }
+          '
+
+  build-windows:
+    name: Build Windows (x64)
+    needs: verify
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: desktop
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+          shared-key: release-windows
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build Tauri (portable exe + NSIS installer)
+        env:
+          WITH_INSTALLER: ${{ inputs.with_installer }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $isTag = $env:GITHUB_REF.StartsWith("refs/tags/v")
+          $wantNsis = $isTag -or ($env:WITH_INSTALLER -eq "true")
+          if ($wantNsis) {
+            Write-Host "Building Windows executable and NSIS installer..."
+            npm run tauri build -- --bundles nsis
+          } else {
+            Write-Host "Building Windows portable executable only (--no-bundle)..."
+            npm run tauri build -- --no-bundle
+          }
+
+      - name: Stage Windows release assets
+        working-directory: ${{ github.workspace }}
+        env:
+          WITH_INSTALLER: ${{ inputs.with_installer }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $releaseExe = "desktop/src-tauri/target/release/ai_cli_profile_isolator.exe"
+          if (-not (Test-Path $releaseExe)) {
+            throw "Missing build output: $releaseExe"
+          }
+
+          New-Item -ItemType Directory -Force -Path "dist-release" | Out-Null
+          $stage = New-Item -ItemType Directory -Force -Path "dist-stage/ProfileIsolator"
+          Copy-Item $releaseExe (Join-Path $stage.FullName "ProfileIsolator.exe") -Force
+          Copy-Item "packaging/README-PORTABLE.txt" (Join-Path $stage.FullName "README-PORTABLE.txt") -Force
+
+          $zip = "dist-release/ProfileIsolator-windows-x64-portable.zip"
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Compress-Archive -Path (Join-Path $stage.FullName "*") -DestinationPath $zip -Force
+          Copy-Item $releaseExe "dist-release/ProfileIsolator.exe" -Force
+
+          $isTag = $env:GITHUB_REF.StartsWith("refs/tags/v")
+          $wantNsis = $isTag -or ($env:WITH_INSTALLER -eq "true")
+          $nsisDir = "desktop/src-tauri/target/release/bundle/nsis"
+          $setup = $null
+          if (Test-Path $nsisDir) {
+            $setup = Get-ChildItem $nsisDir -Filter "*.exe" -File -ErrorAction SilentlyContinue |
+              Sort-Object LastWriteTime -Descending |
+              Select-Object -First 1
+          }
+          if ($setup) {
+            Copy-Item $setup.FullName "dist-release/ProfileIsolator-windows-x64-setup.exe" -Force
+            Write-Host "Staged NSIS installer: $($setup.Name) -> ProfileIsolator-windows-x64-setup.exe"
+          } elseif ($wantNsis) {
+            throw "Expected NSIS installer under $nsisDir, but none was found."
+          }
+
+          Get-ChildItem dist-release -File | Format-Table Name, Length, LastWriteTime
+
+      - name: Upload Windows assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist-release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch_label }})
+    needs: verify
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch_label: aarch64
+          - target: x86_64-apple-darwin
+            arch_label: x86_64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Setup Rust (${{ matrix.target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+          shared-key: release-macos-${{ matrix.target }}
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Build macOS DMG (${{ matrix.target }})
+        working-directory: desktop
+        run: npm run tauri build -- --target ${{ matrix.target }} --bundles dmg
+
+      - name: Stage macOS release asset
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH_LABEL: ${{ matrix.arch_label }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist-release
+          dmg=$(find "desktop/src-tauri/target/${TARGET}/release/bundle/dmg" -maxdepth 1 -type f -name '*.dmg' | sort | head -n 1)
+          if [ -z "${dmg}" ]; then
+            echo "No .dmg bundle found for ${TARGET}" >&2
+            exit 1
+          fi
+          cp "${dmg}" "dist-release/ProfileIsolator-macos-${ARCH_LABEL}.dmg"
+          ls -lh dist-release/
+
+      - name: Upload macOS asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-${{ matrix.arch_label }}
+          path: dist-release/*.dmg
+          if-no-files-found: error
+          retention-days: 7
+
+  build-linux:
+    name: Build Linux (x86_64 AppImage & deb)
+    needs: verify
+    # Ubuntu 22.04 keeps glibc >= 2.35 for broad distro compatibility across AppImage users.
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri & bundling dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            libssl-dev \
+            pkg-config \
+            patchelf \
+            libfuse2 \
+            squashfs-tools
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+          shared-key: release-linux-ubuntu22
+
+      - name: Install frontend dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Build Linux AppImage and deb bundles
+        working-directory: desktop
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          NO_STRIP: "true"
+        run: npm run tauri build -- --bundles appimage,deb
+
+      - name: Stage Linux release assets
+        run: |
+          set -euo pipefail
+          mkdir -p dist-release
+          appimage=$(find desktop/src-tauri/target/release/bundle/appimage -maxdepth 1 -type f -name '*.AppImage' | sort | head -n 1)
+          deb=$(find desktop/src-tauri/target/release/bundle/deb -maxdepth 1 -type f -name '*.deb' | sort | head -n 1)
+          if [ -z "${appimage}" ]; then
+            echo "No .AppImage bundle found" >&2
+            exit 1
+          fi
+          if [ -z "${deb}" ]; then
+            echo "No .deb bundle found" >&2
+            exit 1
+          fi
+          cp "${appimage}" "dist-release/ProfileIsolator-linux-x86_64.AppImage"
+          chmod +x "dist-release/ProfileIsolator-linux-x86_64.AppImage"
+          cp "${deb}" "dist-release/ProfileIsolator-linux-x86_64.deb"
+          ls -lh dist-release/
+
+      - name: Upload Linux assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist-release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Generate SHA256SUMS & publish release
+    needs:
+      - build-windows
+      - build-macos
+      - build-linux
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download all platform assets
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist-release
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd dist-release
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' ! -name 'RELEASE_NOTES.md' -printf '%f\n' \
+            | LC_ALL=C sort \
+            | xargs -d '\n' -r sha256sum > SHA256SUMS.txt
+          if [ ! -s SHA256SUMS.txt ]; then
+            echo "SHA256SUMS.txt is empty; no release artifacts were found." >&2
+            exit 1
+          fi
+          cat SHA256SUMS.txt
+          ls -lh
+
+      - name: Upload combined release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProfileIsolator-all-platforms
+          path: dist-release/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="${INPUT_TAG}"
+          fi
+
+          if [ -z "${TAG}" ]; then
+            echo "Empty release tag; skipping publish." >&2
+            exit 1
+          fi
+
+          IS_PRERELEASE="false"
+          if [ "${INPUT_PRERELEASE}" = "true" ] || [[ "${TAG}" == *-* ]]; then
+            IS_PRERELEASE="true"
+          fi
+
+          SUMS_BODY=$(cat dist-release/SHA256SUMS.txt)
+          INSTALLER_ROW=""
+          if [ -f "dist-release/ProfileIsolator-windows-x64-setup.exe" ]; then
+            INSTALLER_ROW='| Windows (x64) | `ProfileIsolator-windows-x64-setup.exe` | NSIS installer (Start Menu & uninstall) |'
+          fi
+
+          {
+            echo "# Profile Isolator ${TAG}"
+            echo ""
+            echo "## Downloads"
+            echo ""
+            echo "| Platform | File | Notes |"
+            echo "|----------|------|-------|"
+            echo '| Windows (x64) | `ProfileIsolator.exe` | Portable single-file exe (requires WebView2; preinstalled on Win11) |'
+            echo '| Windows (x64) | `ProfileIsolator-windows-x64-portable.zip` | Portable exe + quick-start readme |'
+            if [ -n "${INSTALLER_ROW}" ]; then
+              echo "${INSTALLER_ROW}"
+            fi
+            echo '| macOS (Apple Silicon) | `ProfileIsolator-macos-aarch64.dmg` | M1 / M2 / M3 / M4 Macs |'
+            echo '| macOS (Intel) | `ProfileIsolator-macos-x86_64.dmg` | Intel x86_64 Macs |'
+            echo '| Linux (x86_64) | `ProfileIsolator-linux-x86_64.AppImage` | Portable AppImage (glibc 2.35+) |'
+            echo '| Linux (x86_64) | `ProfileIsolator-linux-x86_64.deb` | Debian / Ubuntu package |'
+            echo '| All platforms | `SHA256SUMS.txt` | Unified SHA-256 checksums |'
+            echo ""
+            echo "### Platform Notes"
+            echo ""
+            echo "- **Windows**: Portable exe needs no installation; NSIS setup is optional."
+            echo '- **macOS**: Unsigned build — if Gatekeeper blocks first launch, move the app to `/Applications` and run `xattr -cr "/Applications/Profile Isolator.app"` (or Right-click → Open).'
+            echo '- **Linux**: For AppImage run `chmod +x ProfileIsolator-linux-x86_64.AppImage && ./ProfileIsolator-linux-x86_64.AppImage`; for `.deb` run `sudo apt install ./ProfileIsolator-linux-x86_64.deb`.'
+            echo "- Close running Codex / Claude Code windows before renaming profiles or migrating profile directories."
+            echo ""
+            echo "### Verify Checksums"
+            echo ""
+            echo '```powershell'
+            echo '# Windows (PowerShell)'
+            echo 'Get-FileHash .\ProfileIsolator.exe -Algorithm SHA256'
+            echo '```'
+            echo ""
+            echo '```bash'
+            echo '# macOS'
+            echo 'shasum -a 256 --ignore-missing -c SHA256SUMS.txt'
+            echo ''
+            echo '# Linux'
+            echo 'sha256sum --ignore-missing -c SHA256SUMS.txt'
+            echo '```'
+            echo ""
+            echo "### SHA256SUMS.txt"
+            echo ""
+            echo '```text'
+            echo "${SUMS_BODY}"
+            echo '```'
+          } > dist-release/RELEASE_NOTES.md
+
+          mapfile -t ASSETS < <(find dist-release -maxdepth 1 -type f ! -name 'RELEASE_NOTES.md' | sort)
+          if [ "${#ASSETS[@]}" -eq 0 ]; then
+            echo "No release assets found in dist-release/" >&2
+            exit 1
+          fi
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ASSETS[@]}" --clobber
+            gh release edit "${TAG}" --notes-file dist-release/RELEASE_NOTES.md
+          else
+            CREATE_ARGS=(
+              "${TAG}"
+              "${ASSETS[@]}"
+              --title "Profile Isolator ${TAG}"
+              --notes-file dist-release/RELEASE_NOTES.md
+            )
+            if [ "${IS_PRERELEASE}" = "true" ]; then
+              CREATE_ARGS+=(--prerelease)
+            fi
+            gh release create "${CREATE_ARGS[@]}"
+          fi
+          gh release view "${TAG}" --json url,tagName,assets

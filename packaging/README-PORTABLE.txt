@@ -1,22 +1,30 @@
-Profile Isolator — Windows portable
-===================================
+Profile Isolator — Windows Portable (x64)
+=========================================
 
 中文
 ----
-1. 解压本目录（或只使用 ProfileIsolator.exe）
-2. 双击 ProfileIsolator.exe 运行
-3. 需要 WebView2 运行时（Windows 11 一般已自带；Win10 可从微软安装）
-4. 配置与 profile 不在本目录：默认在 %USERPROFILE%\CodexProfiles 与 ClaudeProfiles
-   应用设置：%USERPROFILE%\.profile-isolator\
+1. 解压本目录（或直接单独保留 ProfileIsolator.exe）
+2. 双击 ProfileIsolator.exe 运行（无需安装）
+3. 需要 Microsoft Edge WebView2 运行时（Windows 11 默认已自带；Windows 10 可从微软官网安装）
+4. 配置与 profile 数据独立存放，不保存在本目录内：
+   - Codex profiles:  %USERPROFILE%\CodexProfiles\<name>
+   - Claude profiles: %USERPROFILE%\ClaudeProfiles\<name>
+   - 应用设置:         %USERPROFILE%\.profile-isolator\
+   （可在应用内「存储与缓存 / Cache & Storage」统一迁移目录）
 
-用途：为 Codex CLI / Claude Code 使用不同供应商时隔离配置，可多开并行。
+用途：为 Codex CLI / Claude Code 并行隔离多套供应商配置（API Base URL / 模型 / Key），
+同时支持按项目构建会话视图与跨供应商 resume。
 
 English
 -------
-1. Unzip (or use ProfileIsolator.exe alone)
-2. Run ProfileIsolator.exe
-3. Requires WebView2 (usually preinstalled on Windows 11)
-4. Profiles live under %USERPROFILE%\CodexProfiles and ClaudeProfiles by default
-   App settings: %USERPROFILE%\.profile-isolator\
+1. Unzip this folder (or keep ProfileIsolator.exe standalone)
+2. Double-click ProfileIsolator.exe to launch (no installation required)
+3. Requires Microsoft Edge WebView2 Runtime (preinstalled on Windows 11; downloadable for Windows 10)
+4. Profiles and settings are stored outside this folder by default:
+   - Codex profiles:  %USERPROFILE%\CodexProfiles\<name>
+   - Claude profiles: %USERPROFILE%\ClaudeProfiles\<name>
+   - App settings:    %USERPROFILE%\.profile-isolator\
+   (You can migrate both profile trees together via Storage & Cache inside the app.)
 
-Source / releases: https://github.com/lottshin/profile-isolator
+macOS (.dmg) and Linux (.AppImage / .deb) builds are available on GitHub Releases:
+https://github.com/lottshin/profile-isolator/releases

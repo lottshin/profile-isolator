@@ -132,12 +132,13 @@ def main() -> None:
     sizes = [(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
     imgs = [master.resize(sz, Image.Resampling.LANCZOS) for sz in sizes]
     imgs[-1].save(icons / "icon.ico", format="ICO", sizes=sizes, append_images=imgs[:-1])
-    master.resize((512, 512), Image.Resampling.LANCZOS).save(icons / "icon.icns")
+    master.save(icons / "icon.icns")
 
-    assets = root.parent / "app" / "assets"
-    if assets.is_dir():
-        master.save(assets / "app.png")
-        imgs[-1].save(assets / "app.ico", format="ICO", sizes=sizes, append_images=imgs[:-1])
+    brand = root.parent / "docs" / "brand"
+    if brand.is_dir():
+        master.save(brand / "icon.png")
+        master.resize((256, 256), Image.Resampling.LANCZOS).save(brand / "icon-256.png")
+        master.resize((128, 128), Image.Resampling.LANCZOS).save(brand / "icon-128.png")
 
     print("icons written:", icons)
     print("preview:", icons / "icon.png")
