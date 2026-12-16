@@ -1,0 +1,610 @@
+import { useEffect, useRef, useState } from "react";
+import type {
+  EngineInfo,
+  FileValidation,
+  InspectorMode,
+  PlatformInfo,
+  ProfileSummary,
+  SessionPolicy,
+  TerminalInfo,
+} from "../../types/api";
+import { useI18n } from "../../i18n";
+import { engineShortName, formatInvokeError } from "../../lib/format";
+import { formatShortcut } from "../../lib/platform";
+import { formatProfileNameError, validateProfileName } from "../../lib/validation";
+import {
+  AlertIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  CloseIcon,
+  CodeIcon,
+  CopyIcon,
+  EditIcon,
+  EngineBrandIcon,
+  FolderIcon,
+  PlayIcon,
+  RefreshIcon,
+  SaveIcon,
+  SlidersIcon,
+  TerminalIcon,
+  TrashIcon,
+} from "../ui/Icons";
+import { RawFilesEditor } from "./RawFilesEditor";
+import { VisualConfigForm } from "./VisualConfigForm";
+
+interface ProfileInspectorDrawerProps {
+  open: boolean;
+  engine: EngineInfo | null;
+  profile: ProfileSummary | null;
+  existingNames: string[];
+  platform: PlatformInfo;
+  sharedHome: string;
+  mode: InspectorMode;
+  onModeChange: (mode: InspectorMode) => void;
+  rawFile: "config" | "auth";
+  onRawFileChange: (file: "config" | "auth") => void;
+  configDraft: string;
+  configMasked: string;
+  configDirty: boolean;
+  configValidation: FileValidation | null;
+  onConfigDraftChange: (next: string) => void;
+  authDraft: string;
+  authMasked: string;
+  authDirty: boolean;
+  authValidation: FileValidation | null;
+  onAuthDraftChange: (next: string) => void;
+  maskSecrets: boolean;
+  onToggleMaskSecrets: () => void;
+  workDir: string;
+  workDirDirty: boolean;
+  workDirValid: boolean;
+  sharedLaunchpadDir: string;
+  recentWorkDirs: string[];
+  onWorkDirChange: (next: string) => void;
+  onWorkDirBlur: () => void;
+  onBrowseWorkDir: () => void;
+  cliArgs: string;
+  cliArgsDirty: boolean;
+  onCliArgsChange: (next: string) => void;
+  terminals: TerminalInfo[];
+  globalTerminalLabel: string;
+  terminalOverride: string;
+  onTerminalOverrideChange: (terminalId: string) => void;
+  focusRenameSignal: number;
+  focusCredentialsSignal: number;
+  saving: boolean;
+  sessionPolicyBusy: boolean;
+  launchBusy: boolean;
+  busy: boolean;
+  launchNotice: { kind: "warn" | "error"; text: string } | null;
+  onDismissLaunchNotice: () => void;
+  onCommitRename: (oldName: string, newName: string) => Promise<void>;
+  onOpenFolder: () => void;
+  onDuplicate: () => void;
+  onDelete: () => void;
+  onReloadAll: () => void;
+  onReloadSingleFile: (which: "config" | "auth") => void;
+  onSaveAll: () => void;
+  onLaunchCli: () => void;
+  onOpenTerminalOnly: () => void;
+  onCopyEnvCommand: () => void;
+  onChangeSessionPolicy: (policy: SessionPolicy) => void;
+  onCopyText: (value: string) => void;
+  onRequestClose: () => void;
+}
+
+export function ProfileInspectorDrawer({
+  open,
+  engine,
+  profile,
+  existingNames,
+  platform,
+  sharedHome,
+  mode,
+  onModeChange,
+  rawFile,
+  onRawFileChange,
+  configDraft,
+  configMasked,
+  configDirty,
+  configValidation,
+  onConfigDraftChange,
+  authDraft,
+  authMasked,
+  authDirty,
+  authValidation,
+  onAuthDraftChange,
+  maskSecrets,
+  onToggleMaskSecrets,
+  workDir,
+  workDirDirty,
+  workDirValid,
+  sharedLaunchpadDir,
+  recentWorkDirs,
+  onWorkDirChange,
+  onWorkDirBlur,
+  onBrowseWorkDir,
+  cliArgs,
+  cliArgsDirty,
+  onCliArgsChange,
+  terminals,
+  globalTerminalLabel,
+  terminalOverride,
+  onTerminalOverrideChange,
+  focusRenameSignal,
+  focusCredentialsSignal,
+  saving,
+  sessionPolicyBusy,
+  launchBusy,
+  busy,
+  launchNotice,
+  onDismissLaunchNotice,
+  onCommitRename,
+  onOpenFolder,
+  onDuplicate,
+  onDelete,
+  onReloadAll,
+  onReloadSingleFile,
+  onSaveAll,
+  onLaunchCli,
+  onOpenTerminalOnly,
+  onCopyEnvCommand,
+  onChangeSessionPolicy,
+  onCopyText,
+  onRequestClose,
+}: ProfileInspectorDrawerProps) {
+  const { dict, fmt } = useI18n();
+  const [renaming, setRenaming] = useState(false);
+  const [renameValue, setRenameValue] = useState("");
+  const [renameSubmitError, setRenameSubmitError] = useState<string | null>(null);
+  const [launchMenuOpen, setLaunchMenuOpen] = useState(false);
+
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const renameSubmittingRef = useRef(false);
+  const lastHandledRenameSignalRef = useRef(0);
+  const launchMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setRenameSubmitError(null);
+    setLaunchMenuOpen(false);
+    if (open && profile) {
+      setRenameValue(profile.name);
+      if (focusRenameSignal > lastHandledRenameSignalRef.current) {
+        lastHandledRenameSignalRef.current = focusRenameSignal;
+        setRenaming(true);
+      } else {
+        setRenaming(false);
+      }
+    } else {
+      setRenaming(false);
+    }
+  }, [open, profile?.name, engine?.key, focusRenameSignal]);
+
+  useEffect(() => {
+    if (renaming) {
+      renameInputRef.current?.focus();
+      renameInputRef.current?.select();
+    }
+  }, [renaming]);
+
+  useEffect(() => {
+    if (!launchMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (launchMenuRef.current && !launchMenuRef.current.contains(e.target as Node)) {
+        setLaunchMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        setLaunchMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [launchMenuOpen]);
+
+  if (!open || !engine || !profile) return null;
+
+  const hasDirty = configDirty || authDirty || workDirDirty || cliArgsDirty;
+  const hasValidationErr =
+    Boolean(configValidation && !configValidation.valid) ||
+    Boolean(authValidation && !authValidation.valid) ||
+    !workDirValid;
+
+  const liveRenameCode = renaming
+    ? validateProfileName(renameValue, {
+        existingNames,
+        ignoreName: profile.name,
+      })
+    : null;
+  const liveRenameHint =
+    renaming && renameValue !== profile.name
+      ? formatProfileNameError(liveRenameCode, dict.modals.newProfile)
+      : null;
+
+  const startRename = () => {
+    setRenaming(true);
+    setRenameValue(profile.name);
+    setRenameSubmitError(null);
+  };
+
+  const cancelRename = () => {
+    setRenaming(false);
+    setRenameValue(profile.name);
+    setRenameSubmitError(null);
+  };
+
+  const submitRename = async (onBlurCancelIfInvalid = false) => {
+    if (renameSubmittingRef.current) return;
+    const trimmed = renameValue.trim();
+    if (!trimmed || trimmed === profile.name) {
+      cancelRename();
+      return;
+    }
+    if (liveRenameCode) {
+      if (onBlurCancelIfInvalid) {
+        cancelRename();
+      }
+      return;
+    }
+    renameSubmittingRef.current = true;
+    try {
+      setRenameSubmitError(null);
+      await onCommitRename(profile.name, trimmed);
+      setRenaming(false);
+    } catch (err) {
+      setRenameSubmitError(formatInvokeError(err));
+    } finally {
+      renameSubmittingRef.current = false;
+    }
+  };
+
+  const engineLabel = engineShortName(engine.key, engine.label);
+
+  return (
+    <div
+      id="profile-inspector-backdrop"
+      className="inspector-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="inspector-profile-title"
+      onClick={onRequestClose}
+    >
+      <aside
+        id="profile-inspector-drawer"
+        className="inspector-drawer"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Drawer Header */}
+        <header className="inspector-header">
+          <div className="inspector-header-top">
+            <div className="inspector-identity">
+              <span className={`engine-pill ${engine.key}`}>
+                <EngineBrandIcon engine={engine.key} size={13} />
+                <span>{engineLabel}</span>
+              </span>
+
+              {renaming ? (
+                <div className="inspector-rename-row">
+                  <input
+                    ref={renameInputRef}
+                    id="input-inspector-rename"
+                    type="text"
+                    className={`input input-sm${liveRenameHint || renameSubmitError ? " invalid" : ""}`}
+                    value={renameValue}
+                    autoFocus
+                    onChange={(e) => {
+                      setRenameValue(e.target.value);
+                      if (renameSubmitError) setRenameSubmitError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void submitRename(false);
+                      } else if (e.key === "Escape") {
+                        e.preventDefault();
+                        cancelRename();
+                      }
+                    }}
+                    onBlur={() => void submitRename(true)}
+                  />
+                </div>
+              ) : (
+                <div className="inspector-name-wrap">
+                  <h2 id="inspector-profile-title" className="inspector-title" title={profile.name}>
+                    {profile.name}
+                  </h2>
+                  <button
+                    id="btn-inspector-rename"
+                    type="button"
+                    className="btn-icon-ghost"
+                    onClick={startRename}
+                    title={dict.inspector.renameBtn}
+                    aria-label={dict.inspector.renameBtn}
+                  >
+                    <EditIcon size={13} />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="inspector-header-actions">
+              <button
+                id="btn-inspector-folder"
+                type="button"
+                className="btn-icon-ghost"
+                onClick={onOpenFolder}
+                title={fmt(dict.inspector.openFolder, { fm: platform.fileManagerLabel })}
+                aria-label={fmt(dict.inspector.openFolder, { fm: platform.fileManagerLabel })}
+              >
+                <FolderIcon size={15} />
+              </button>
+              <button
+                id="btn-inspector-duplicate"
+                type="button"
+                className="btn-icon-ghost"
+                onClick={onDuplicate}
+                title={dict.inspector.duplicate}
+                aria-label={dict.inspector.duplicate}
+              >
+                <CopyIcon size={15} />
+              </button>
+              <button
+                id="btn-inspector-delete"
+                type="button"
+                className="btn-icon-ghost danger"
+                onClick={onDelete}
+                title={dict.inspector.delete}
+                aria-label={dict.inspector.delete}
+              >
+                <TrashIcon size={15} />
+              </button>
+              <button
+                id="btn-inspector-close"
+                type="button"
+                className="btn-icon-ghost"
+                onClick={onRequestClose}
+                title={dict.inspector.close}
+                aria-label={dict.inspector.close}
+              >
+                <CloseIcon size={16} />
+              </button>
+            </div>
+          </div>
+
+          {liveRenameHint && (
+            <span className="field-error" role="alert">
+              {liveRenameHint}
+            </span>
+          )}
+
+          {renameSubmitError && (
+            <div className="notice-card error compact" role="alert">
+              <div className="notice-card-head">
+                <span className="notice-card-title">
+                  <AlertIcon size={13} />
+                  <span>{dict.inspector.renameFailed}</span>
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-ghost"
+                  onClick={() => setRenameSubmitError(null)}
+                >
+                  {dict.common.dismiss}
+                </button>
+              </div>
+              <pre className="notice-card-pre">{renameSubmitError}</pre>
+            </div>
+          )}
+
+          {/* Segmented Visual Setup | Raw Files Toggle */}
+          <div className="inspector-mode-bar">
+            <div className="segmented-control" role="tablist" aria-label="Editor mode">
+              <button
+                id="inspector-mode-visual"
+                type="button"
+                role="tab"
+                aria-selected={mode === "visual"}
+                className={`segmented-btn${mode === "visual" ? " active" : ""}`}
+                onClick={() => onModeChange("visual")}
+              >
+                <SlidersIcon size={13} />
+                <span>{dict.inspector.visualTab}</span>
+              </button>
+              <button
+                id="inspector-mode-raw"
+                type="button"
+                role="tab"
+                aria-selected={mode === "raw"}
+                className={`segmented-btn${mode === "raw" ? " active" : ""}`}
+                onClick={() => onModeChange("raw")}
+              >
+                <CodeIcon size={13} />
+                <span>{dict.inspector.rawTab}</span>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {/* Drawer Scroll Body */}
+        <div className="inspector-body" data-scroll="">
+          {mode === "visual" ? (
+            <VisualConfigForm
+              engine={engine}
+              profile={profile}
+              platform={platform}
+              sharedHome={sharedHome}
+              configDraft={configDraft}
+              authDraft={authDraft}
+              onConfigDraftChange={onConfigDraftChange}
+              onAuthDraftChange={onAuthDraftChange}
+              workDir={workDir}
+              workDirValid={workDirValid}
+              sharedLaunchpadDir={sharedLaunchpadDir}
+              recentWorkDirs={recentWorkDirs}
+              onWorkDirChange={onWorkDirChange}
+              onWorkDirBlur={onWorkDirBlur}
+              onBrowseWorkDir={onBrowseWorkDir}
+              cliArgs={cliArgs}
+              onCliArgsChange={onCliArgsChange}
+              terminals={terminals}
+              globalTerminalLabel={globalTerminalLabel}
+              terminalOverride={terminalOverride}
+              onTerminalOverrideChange={onTerminalOverrideChange}
+              focusCredentialsSignal={focusCredentialsSignal}
+              onOpenTerminalOnly={onOpenTerminalOnly}
+              onCopyEnvCommand={onCopyEnvCommand}
+              sessionPolicyBusy={sessionPolicyBusy}
+              onChangeSessionPolicy={onChangeSessionPolicy}
+              onSwitchToRawSecondary={() => {
+                onRawFileChange("auth");
+                onModeChange("raw");
+              }}
+              onCopyText={onCopyText}
+              launchBusy={launchBusy}
+              launchNotice={launchNotice}
+              onDismissLaunchNotice={onDismissLaunchNotice}
+              busy={busy}
+            />
+          ) : (
+            <RawFilesEditor
+              engine={engine}
+              activeFile={rawFile}
+              onSelectFile={onRawFileChange}
+              configDraft={configDraft}
+              configMasked={configMasked}
+              configDirty={configDirty}
+              configValidation={configValidation}
+              onConfigChange={onConfigDraftChange}
+              authDraft={authDraft}
+              authMasked={authMasked}
+              authDirty={authDirty}
+              authValidation={authValidation}
+              onAuthChange={onAuthDraftChange}
+              maskSecrets={maskSecrets}
+              onToggleMaskSecrets={onToggleMaskSecrets}
+              onReloadFile={onReloadSingleFile}
+            />
+          )}
+        </div>
+
+        {/* Sticky Drawer Footer with Launch Split Button */}
+        <footer className="inspector-footer">
+          <div className="inspector-footer-status">
+            {hasValidationErr ? (
+              <span className="status-indicator err">
+                <AlertIcon size={13} />
+                <span>{dict.common.invalid}</span>
+              </span>
+            ) : hasDirty ? (
+              <span className="status-indicator dirty">
+                <span className="dirty-dot" aria-hidden="true" />
+                <span>{dict.inspector.unsavedChanges}</span>
+              </span>
+            ) : (
+              <span className="status-indicator saved">
+                <CheckIcon size={13} />
+                <span>{dict.inspector.allSaved}</span>
+              </span>
+            )}
+
+            <button
+              id="btn-drawer-reload"
+              type="button"
+              className="btn btn-xs btn-ghost"
+              onClick={onReloadAll}
+              disabled={saving || launchBusy}
+              title={dict.common.reload}
+            >
+              <RefreshIcon size={12} />
+              <span>{dict.common.reload}</span>
+            </button>
+          </div>
+
+          <div className="inspector-footer-actions">
+            <button
+              id="btn-drawer-save"
+              type="button"
+              className="btn btn-soft"
+              onClick={onSaveAll}
+              disabled={saving || !hasDirty || hasValidationErr}
+            >
+              <SaveIcon size={13} />
+              <span>{saving ? dict.common.saving : dict.common.save}</span>
+              <span className="kbd">{formatShortcut(platform, "S")}</span>
+            </button>
+
+            <div className="split-btn-group popover-anchor" ref={launchMenuRef}>
+              <button
+                id="btn-drawer-launch"
+                type="button"
+                className="btn btn-primary split-btn-main"
+                onClick={onLaunchCli}
+                disabled={launchBusy || saving || hasValidationErr}
+              >
+                {launchBusy ? (
+                  <span className="spinner" aria-hidden="true" />
+                ) : (
+                  <PlayIcon size={12} />
+                )}
+                <span>
+                  {launchBusy ? dict.launchpad.cardLaunching : dict.launchpad.cardLaunch}
+                </span>
+                <span className="kbd kbd-on-primary">{formatShortcut(platform, "↵")}</span>
+              </button>
+
+              <button
+                id="btn-drawer-launch-more"
+                type="button"
+                className="btn btn-primary split-btn-caret"
+                aria-haspopup="menu"
+                aria-expanded={launchMenuOpen}
+                aria-label={dict.inspector.launchMoreOptions}
+                title={dict.inspector.launchMoreOptions}
+                disabled={launchBusy || saving || hasValidationErr}
+                onClick={() => setLaunchMenuOpen((v) => !v)}
+              >
+                <ChevronDownIcon size={13} />
+              </button>
+
+              {launchMenuOpen && (
+                <div className="popover-panel popover-menu align-right open-up" role="menu">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="popover-item"
+                    onClick={() => {
+                      setLaunchMenuOpen(false);
+                      onOpenTerminalOnly();
+                    }}
+                  >
+                    <TerminalIcon size={13} />
+                    <span className="popover-item-title">{dict.inspector.openTerminalOnly}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="popover-item"
+                    onClick={() => {
+                      setLaunchMenuOpen(false);
+                      onCopyEnvCommand();
+                    }}
+                  >
+                    <CodeIcon size={13} />
+                    <span className="popover-item-title">{dict.inspector.copyEnvCommand}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </footer>
+      </aside>
+    </div>
+  );
+}

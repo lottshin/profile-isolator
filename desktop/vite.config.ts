@@ -8,6 +8,9 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
   },
+  preview: {
+    port: 4173,
+  },
   envPrefix: ["VITE_", "TAURI_"],
   build: {
     target: "esnext",

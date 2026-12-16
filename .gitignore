@@ -9,11 +9,14 @@ build/
 *.pyc
 *.pyo
 
-# Tooling / packages
-*.spec
+# Installers, bundles & archives
 *.exe
 *.msi
 *.nsis
+*.dmg
+*.AppImage
+*.deb
+*.rpm
 *.zip
 *.7z
 
@@ -44,8 +47,18 @@ docs/screenshots/_*
 **/.env
 **/auth.json
 **/.credentials.json
-**/*secret*
-**/*credentials*
+**/*secret*.json
+**/*secret*.toml
+**/*secret*.yaml
+**/*secret*.yml
+**/*secret*.txt
+**/*secret*.key
+**/*secret*.pem
+**/*credentials*.json
+**/*credentials*.toml
+**/*credentials*.yaml
+**/*credentials*.yml
+**/*credentials*.txt
 **/.profile-isolator/
 **/CodexProfiles/
 **/ClaudeProfiles/
@@ -65,8 +78,10 @@ docs/screenshots/_*.py
 docs/screenshots/*.original.png
 docs/screenshots/*-raw.png
 
-# CI / local portable staging
+# CI / local release staging
 dist-portable/
+dist-release/
+dist-stage/
 
 # Local verify / scratch release notes
 _verify*/
