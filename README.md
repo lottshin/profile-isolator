@@ -93,11 +93,18 @@
 
 ### 平台安装提示
 
-- **macOS**：开源构建默认未经过 Apple Developer 公证签名；若首次打开触发 Gatekeeper 拦截，可将应用拖入 `/Applications` 后执行：
+- **macOS（推荐 Homebrew）**：自动识别 Apple Silicon / Intel、校验 SHA-256；因开源构建未经过 Apple Developer 公证，安装后会通过 `postflight_steps` 自动移除 `com.apple.quarantine` 属性：
+  ```bash
+  # 安装
+  brew install --cask lottshin/tap/profile-isolator
+
+  # 升级
+  brew upgrade --cask profile-isolator
+  ```
+- **macOS（手动 `.dmg`）**：直接下载 `.dmg` 并将应用拖入 `/Applications` 后，首次启动前执行以下命令解除隔离属性：
   ```bash
   xattr -cr "/Applications/Profile Isolator.app"
   ```
-  （或在访达中右键点击应用 → 打开）。
 - **Linux**：
   ```bash
   # AppImage

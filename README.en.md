@@ -93,11 +93,18 @@ Prebuilt native bundles are published on [GitHub Releases](https://github.com/lo
 
 ### Platform Notes
 
-- **macOS**: community builds are unsigned. If Gatekeeper blocks first launch, drag the app to `/Applications` and run:
+- **macOS (Homebrew, recommended)**: auto-detects Apple Silicon / Intel, verifies SHA-256, and clears macOS `com.apple.quarantine` via `postflight_steps` (community builds are not Apple-notarized):
+  ```bash
+  # Install
+  brew install --cask lottshin/tap/profile-isolator
+
+  # Upgrade
+  brew upgrade --cask profile-isolator
+  ```
+- **macOS (manual `.dmg`)**: if you download the `.dmg` directly and drag the app to `/Applications`, clear the quarantine attribute before first launch:
   ```bash
   xattr -cr "/Applications/Profile Isolator.app"
   ```
-  (or Right-click → Open in Finder).
 - **Linux**:
   ```bash
   # AppImage
