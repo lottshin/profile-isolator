@@ -310,11 +310,33 @@ pub fn shared_session_dir(engine: &EngineInfo, shared_home: &Path, dirname: &str
     join_rel_path(shared_home, rel)
 }
 
-/// Canonicalize an existing path while stripping Windows `\\?\` verbatim prefixes.
-/// Falls back to the cleaned original path if the path does not yet exist.
+/// Canonicalize a path while stripping Windows `\\?\` verbatim prefixes.
+/// When the target does not yet exist (e.g. a non-existent child under macOS `/var` -> `/private/var`),
+/// canonicalizes its deepest existing ancestor and re-appends the remaining tail so `same_path`,
+/// `is_nested_path`, and `is_within_dir` stay consistent across symlinked roots.
 pub fn canonicalize_clean(path: &Path) -> PathBuf {
-    dunce::canonicalize(path)
-        .unwrap_or_else(|_| PathBuf::from(strip_verbatim_prefix(&path.display().to_string())))
+    if let Ok(c) = dunce::canonicalize(path) {
+        return c;
+    }
+    let normalized = normalize_lexical(path);
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = normalized.as_path();
+    while let Some(parent) = cur.parent() {
+        if let Some(name) = cur.file_name() {
+            tail.push(name.to_os_string());
+        }
+        if parent.as_os_str().is_empty() {
+            break;
+        }
+        if let Ok(mut canon_ancestor) = dunce::canonicalize(parent) {
+            for seg in tail.into_iter().rev() {
+                canon_ancestor.push(seg);
+            }
+            return canon_ancestor;
+        }
+        cur = parent;
+    }
+    PathBuf::from(strip_verbatim_prefix(&normalized.display().to_string()))
 }
 
 /// Lexically normalize path components (resolving `.` and `..`) without requiring existence.
