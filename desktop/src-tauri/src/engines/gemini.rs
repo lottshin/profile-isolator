@@ -53,12 +53,12 @@ pub fn summarize_gemini(
         host
     };
 
-    let has_env_key = env_map
-        .get("GEMINI_API_KEY")
-        .is_some_and(|v| !v.trim().is_empty())
-        || env_map
-            .get("GOOGLE_API_KEY")
-            .is_some_and(|v| !v.trim().is_empty());
+    let is_real = |v: &String| {
+        let t = v.trim();
+        !t.is_empty() && !super::dotenv::is_masked_dotenv_value(t)
+    };
+    let has_env_key = env_map.get("GEMINI_API_KEY").is_some_and(is_real)
+        || env_map.get("GOOGLE_API_KEY").is_some_and(is_real);
     let has_auth = has_oauth || has_env_key;
 
     (

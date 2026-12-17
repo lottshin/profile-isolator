@@ -95,11 +95,52 @@ pub fn show_main_window(app: &AppHandle) {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn can_dlopen(name: &std::ffi::CStr) -> bool {
+    use std::ffi::{c_char, c_int, c_void};
+
+    const RTLD_LAZY: c_int = 1;
+    extern "C" {
+        fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
+        fn dlclose(handle: *mut c_void) -> c_int;
+    }
+
+    // SAFETY: `name` is a valid NUL-terminated C string; non-null handles are closed immediately.
+    let handle = unsafe { dlopen(name.as_ptr(), RTLD_LAZY) };
+    if !handle.is_null() {
+        unsafe {
+            let _ = dlclose(handle);
+        }
+        return true;
+    }
+    false
+}
+
+/// Probe whether `libayatana-appindicator3.so.1` or `libappindicator3.so.1` can be loaded on Linux.
+///
+/// `libappindicator-sys 0.9` initializes a `Lazy<Library>` that calls `panic!()` (rather than
+/// returning `Err`) when neither shared library is installed on minimal Linux desktops. Probing
+/// `dlopen` up front lets us skip tray creation gracefully instead of aborting the app on startup.
+#[cfg(target_os = "linux")]
+fn linux_has_appindicator() -> bool {
+    [c"libayatana-appindicator3.so.1", c"libappindicator3.so.1"]
+        .into_iter()
+        .any(can_dlopen)
+}
+
 /// Initialize the native tray icon and attach menu actions.
 ///
-/// On headless Linux systems without an AppIndicator daemon, tray creation failure is logged
-/// to stderr and ignored so the main window still opens normally.
+/// On Linux systems without an AppIndicator library or daemon, tray creation is skipped with a
+/// stderr warning so the main window still opens normally.
 pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
+    #[cfg(target_os = "linux")]
+    if !linux_has_appindicator() {
+        eprintln!(
+            "Warning: skipping system tray icon (neither libayatana-appindicator3.so.1 nor libappindicator3.so.1 is installed)"
+        );
+        return Ok(());
+    }
+
     let menu = build_tray_menu(app)?;
 
     #[cfg(target_os = "macos")]
@@ -181,5 +222,13 @@ mod tests {
         assert_eq!(parse_launch_menu_id("tray:show"), None);
         assert_eq!(parse_launch_menu_id("tray:launch:codex:"), None);
         assert_eq!(parse_launch_menu_id("tray:launch::abcd"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_dlopen_probe_distinguishes_present_and_absent_libraries() {
+        assert!(can_dlopen(c"libc.so.6"));
+        assert!(!can_dlopen(c"libnonexistent_profile_isolator_probe.so.999"));
+        let _ = linux_has_appindicator();
     }
 }

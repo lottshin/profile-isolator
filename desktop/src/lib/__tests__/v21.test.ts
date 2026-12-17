@@ -210,6 +210,56 @@ describe("v2.1 connection test", () => {
     });
     expect(qwen.apiKey).toBe("sk-qwen-new");
     expect(qwen.baseUrl).toBe("https://dashscope.aliyuncs.com/compatible-mode/v1");
+
+    // Clearing Base URL in Gemini/Qwen .env (authDirty = true, configDirty = false) must send "" rather than null
+    const geminiClearedUrl = buildConnectionTestParams({
+      engineKey: "gemini",
+      profileName: "Google AI Studio",
+      configDraft: '{"model":{"name":"gemini-2.5-pro"}}',
+      authDraft: "GEMINI_API_KEY=\n",
+      configDirty: false,
+      authDirty: true,
+    });
+    expect(geminiClearedUrl.baseUrl).toBe("");
+    expect(geminiClearedUrl.apiKey).toBe("");
+
+    // OpenCode OAuth `access` / `api_key` in auth.json + editing opencode.json keeps saved key lookup
+    const opencodeOauth = buildConnectionTestParams({
+      engineKey: "opencode",
+      profileName: "OpenRouter Multi",
+      configDraft: JSON.stringify({
+        model: "openai/gpt-5.4",
+        provider: {
+          openai: { options: { baseURL: "https://api.openai.com/v1/responses" } },
+        },
+      }),
+      authDraft: JSON.stringify({
+        openai: { type: "oauth", access: "eyJ-oauth-token-12345" },
+      }),
+      configDirty: true,
+      authDirty: false,
+    });
+    expect(opencodeOauth.baseUrl).toBe("https://api.openai.com/v1/responses");
+    expect(opencodeOauth.apiKey).toBeNull();
+    expect(opencodeOauth.profileName).toBe("OpenRouter Multi");
+  });
+
+  it("normalizes /chat/completions, /responses, and OpenCode native Gemini URLs", async () => {
+    const chatComp = await api.testConnection({
+      engine: "codex",
+      baseUrl: "https://api.openai.com/v1/chat/completions",
+      profileName: "OpenAI Primary",
+    });
+    expect(chatComp.ok).toBe(true);
+    expect(chatComp.endpoint).toBe("https://api.openai.com/v1/models");
+
+    const ocGemini = await api.testConnection({
+      engine: "opencode",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      apiKey: "AIzaSyTest",
+    });
+    expect(ocGemini.ok).toBe(true);
+    expect(ocGemini.endpoint).toBe("https://generativelanguage.googleapis.com/v1beta/models");
   });
 });
 
@@ -281,7 +331,7 @@ describe("v2.1 backup & migration mock round-trip", () => {
     }
   });
 
-  it("preserves existing real API keys when overwriting with a redacted backup", async () => {
+  it("strips placeholders for newly imported redacted profiles and merges mixed config+secret updates on overwrite", async () => {
     const savePath = await api.pickBackupSavePath("test-redacted.json");
     const exported = await api.exportBackup(savePath!, "redacted");
     expect(exported.mode).toBe("redacted");
@@ -291,10 +341,24 @@ describe("v2.1 backup & migration mock round-trip", () => {
 
     const beforeAuth = await api.readFile("codex", "OpenAI Primary", "auth");
     const beforeClaudeCfg = await api.readFile("claude", "Anthropic Direct", "config");
+    const beforeGeminiCfg = await api.readFile("gemini", "Google AI Studio", "config");
+    const beforeGeminiAuth = await api.readFile("gemini", "Google AI Studio", "auth");
     try {
+      // 1. Delete Gemini profile so redacted import creates it fresh -> must strip masked key & report hasAuth === false
+      await api.deleteProfile("gemini", "Google AI Studio");
+      // 2. Edit Claude model locally before overwrite -> overwrite must restore backup's model while keeping real token
+      const driftedClaude = beforeClaudeCfg.replace("claude-sonnet-4-5", "claude-3-haiku");
+      await api.saveFile("claude", "Anthropic Direct", "config", driftedClaude);
+
       const res = await api.importBackup(savePath!, "overwrite");
-      expect(res.overwritten).toBe(exported.profileCount);
-      expect(res.imported).toBe(0);
+      expect(res.imported).toBe(1);
+      expect(res.overwritten).toBe(exported.profileCount - 1);
+
+      const geminiProfiles = await api.listProfiles("gemini");
+      const freshGem = geminiProfiles.find((p) => p.name === "Google AI Studio");
+      expect(freshGem?.hasAuth).toBe(false);
+      const freshGemAuth = await api.readFile("gemini", "Google AI Studio", "auth");
+      expect(freshGemAuth).not.toContain(MASK_PLACEHOLDER);
 
       const afterAuth = await api.readFile("codex", "OpenAI Primary", "auth");
       const afterClaudeCfg = await api.readFile("claude", "Anthropic Direct", "config");
@@ -303,6 +367,12 @@ describe("v2.1 backup & migration mock round-trip", () => {
       expect(afterClaudeCfg).toBe(beforeClaudeCfg);
       expect(afterClaudeCfg).not.toContain(MASK_PLACEHOLDER);
     } finally {
+      const gemList = await api.listProfiles("gemini");
+      if (!gemList.some((p) => p.name === "Google AI Studio")) {
+        await api.createProfile("gemini", "Google AI Studio", false, true);
+      }
+      await api.saveFile("gemini", "Google AI Studio", "config", beforeGeminiCfg);
+      await api.saveFile("gemini", "Google AI Studio", "auth", beforeGeminiAuth);
       await api.saveFile("codex", "OpenAI Primary", "auth", beforeAuth);
       await api.saveFile("claude", "Anthropic Direct", "config", beforeClaudeCfg);
     }

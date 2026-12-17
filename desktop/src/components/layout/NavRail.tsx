@@ -21,6 +21,7 @@ interface NavRailProps {
   isMockMode: boolean;
   onSwitchMockOs?: (os: PlatformOs) => void;
   hasUpdate?: boolean;
+  versionBadge?: string;
 }
 
 export function NavRail({
@@ -33,6 +34,7 @@ export function NavRail({
   isMockMode,
   onSwitchMockOs,
   hasUpdate = false,
+  versionBadge,
 }: NavRailProps) {
   const { locale, toggleLocale, dict } = useI18n();
 
@@ -85,7 +87,7 @@ export function NavRail({
         <div className="nav-brand-copy">
           <span className="nav-brand-name">{dict.appName}</span>
         </div>
-        <span className="nav-version-pill">{dict.appVersionBadge}</span>
+        <span className="nav-version-pill">{versionBadge || dict.appVersionBadge}</span>
       </div>
 
       <nav className="nav-menu" aria-label="Views">

@@ -7,8 +7,7 @@
 use crate::config::paths::{ensure_root_gitignore, join_rel_path, safe_name, PathResolver};
 use crate::engines::codex::sanitize_codex;
 use crate::engines::secrets::{
-    find_masked_secret_overwrite, has_masked_secret_placeholder, has_real_secret, mask_secret,
-    write_secret_text, write_text,
+    mask_secret, merge_redacted_secrets, strip_masked_secrets, write_secret_text, write_text,
 };
 use crate::engines::{engines, get_engine, is_secret_file};
 use crate::error::{AppError, AppResult};
@@ -316,7 +315,7 @@ fn validate_payload(payload: &BackupPayload) -> AppResult<()> {
         let engine = get_engine(&eb.engine)?;
         for pb in &eb.profiles {
             let safe = safe_name(&pb.name)?;
-            if !seen.insert((engine.key.clone(), safe.clone())) {
+            if !seen.insert((engine.key.clone(), safe.to_ascii_lowercase())) {
                 return Err(AppError::Message(format!(
                     "Duplicate profile '{safe}' for engine '{}' inside backup.",
                     engine.key
@@ -544,7 +543,7 @@ fn write_backup_file(
     profile_dir: &Path,
     which: &str,
     content: &str,
-    guard_masked: bool,
+    is_redacted: bool,
 ) -> AppResult<()> {
     let rel = if which == "config" {
         &engine.primary_file
@@ -558,20 +557,26 @@ fn write_backup_file(
             target.display()
         )));
     }
-    if guard_masked && target.is_file() {
-        if let Ok(existing) = fs::read_to_string(&target) {
-            if find_masked_secret_overwrite(&existing, content).is_some()
-                || (has_real_secret(&existing) && has_masked_secret_placeholder(content))
-            {
-                // Preserve existing real secret rather than replacing it with a masked placeholder
-                return Ok(());
+    let resolved = if is_redacted {
+        if target.is_file() {
+            if let Ok(existing) = fs::read_to_string(&target) {
+                match merge_redacted_secrets(&engine.key, which, &existing, content) {
+                    Some(merged) => merged,
+                    None => return Ok(()),
+                }
+            } else {
+                strip_masked_secrets(&engine.key, which, content)
             }
+        } else {
+            strip_masked_secrets(&engine.key, which, content)
         }
-    }
-    let data = if which == "config" && engine.key == "codex" {
-        sanitize_codex(content)
     } else {
         content.to_string()
+    };
+    let data = if which == "config" && engine.key == "codex" {
+        sanitize_codex(&resolved)
+    } else {
+        resolved
     };
     if is_secret_file(engine, which) {
         write_secret_text(&target, &data)
@@ -658,13 +663,14 @@ pub fn import_backup_with(
             } else {
                 fs::create_dir_all(&dir)?;
                 if let Some(ref content) = pb.primary {
-                    write_backup_file(&engine, &dir, "config", content, false)?;
+                    write_backup_file(&engine, &dir, "config", content, is_redacted)?;
                 }
                 if let Some(ref content) = pb.secondary {
-                    write_backup_file(&engine, &dir, "auth", content, false)?;
+                    write_backup_file(&engine, &dir, "auth", content, is_redacted)?;
                 }
                 // Persist policy metadata without force-creating shared links on import
                 write_session_policy(&dir, &policy)?;
+                let _ = super::apply_sandbox_cache_if_configured_with(resolver, &engine.key, &safe);
                 imported += 1;
                 *engine_counts.entry(engine.key.clone()).or_insert(0) += 1;
             }
@@ -1017,5 +1023,158 @@ mod tests {
         let codex = get_engine("codex").unwrap();
         assert!(!dst.profiles_root(&codex).join("good").exists());
         assert!(!tmp.path().join("dst/evil").exists());
+
+        // Case-insensitive duplicate profile names inside a backup must be rejected for macOS/Win safety
+        let case_dup = serde_json::json!({
+            "format": BACKUP_FORMAT,
+            "version": 1,
+            "exportedAt": "2026-01-01T00:00:00Z",
+            "appVersion": "2.1.0",
+            "mode": "redacted",
+            "profileCount": 2,
+            "payload": {
+                "engines": [{
+                    "engine": "codex",
+                    "order": [],
+                    "profiles": [
+                        { "name": "Work", "primary": "model = \"gpt-5.4\"\n" },
+                        { "name": "work", "primary": "model = \"gpt-5.5\"\n" }
+                    ]
+                }]
+            }
+        });
+        let dup_file = tmp.path().join("case-dup.json");
+        fs::write(&dup_file, serde_json::to_vec(&case_dup).unwrap()).unwrap();
+        let dup_err =
+            import_backup_with(&dst, &dup_file.display().to_string(), None, "skip").unwrap_err();
+        assert!(dup_err.to_string().contains("Duplicate profile"));
+    }
+
+    #[test]
+    fn redacted_import_strips_placeholders_for_new_profiles_and_merges_mixed_files_on_overwrite() {
+        let tmp = TempDir::new("backup-redacted-merge");
+        let src = PathResolver::with_home(tmp.path().join("src"));
+        let clean_dst = PathResolver::with_home(tmp.path().join("clean_dst"));
+        let merge_dst = PathResolver::with_home(tmp.path().join("merge_dst"));
+
+        seed_sample_profiles(&src);
+        create_profile_with(&src, "opencode", "zen", false, false).unwrap();
+        save_profile_file_with(
+            &src,
+            "opencode",
+            "zen",
+            "config",
+            "{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"model\": \"openrouter/claude-sonnet-4-5\",\n  \"provider\": {\n    \"openrouter\": {\n      \"options\": {\n        \"baseURL\": \"https://openrouter.ai/api/v1\"\n      }\n    }\n  }\n}\n",
+        )
+        .unwrap();
+        save_profile_file_with(
+            &src,
+            "opencode",
+            "zen",
+            "auth",
+            "{\n  \"openrouter\": {\n    \"type\": \"api\",\n    \"key\": \"sk-or-v1-secret-777777\"\n  }\n}\n",
+        )
+        .unwrap();
+        create_profile_with(&src, "qwen", "coder", false, false).unwrap();
+        save_profile_file_with(
+            &src,
+            "qwen",
+            "coder",
+            "auth",
+            "DASHSCOPE_API_KEY=sk-dash-secret-666666\nOPENAI_BASE_URL=https://new.qwen.example/v1\n",
+        )
+        .unwrap();
+
+        let backup_path = tmp.path().join("all-redacted.json").display().to_string();
+        export_backup_with(&src, &backup_path, "redacted", None).unwrap();
+
+        // 1. Importing a redacted backup into a clean machine must strip `<4 chars>...` placeholders
+        //    so every imported profile reports `has_auth == false` (Needs Setup) while keeping URLs/models.
+        let clean_res = import_backup_with(&clean_dst, &backup_path, None, "skip").unwrap();
+        assert_eq!(clean_res.imported, 5);
+        for (eng, name) in [
+            ("codex", "work"),
+            ("claude", "team"),
+            ("gemini", "gem"),
+            ("opencode", "zen"),
+            ("qwen", "coder"),
+        ] {
+            let summaries = list_profiles_with(&clean_dst, eng).unwrap();
+            assert_eq!(summaries.len(), 1, "expected 1 profile for {eng}");
+            assert!(
+                !summaries[0].has_auth,
+                "new redacted {eng}/{name} must report has_auth == false (Needs Setup)"
+            );
+            let cfg = read_profile_file_with(&clean_dst, eng, name, "config").unwrap();
+            let auth = read_profile_file_with(&clean_dst, eng, name, "auth").unwrap();
+            assert!(
+                !cfg.contains("..."),
+                "masked placeholder left in {eng} config: {cfg}"
+            );
+            assert!(
+                !auth.contains("..."),
+                "masked placeholder left in {eng} auth: {auth}"
+            );
+        }
+        assert_eq!(
+            list_profiles_with(&clean_dst, "gemini").unwrap()[0].base_url,
+            "https://proxy.gem.dev"
+        );
+        assert_eq!(
+            list_profiles_with(&clean_dst, "claude").unwrap()[0].model,
+            "claude-sonnet-4-6"
+        );
+
+        // 2. Overwriting existing profiles that have real secrets in mixed files (Claude settings.json,
+        //    Gemini .env, Qwen .env) must update Model & Base URL while preserving real API keys.
+        create_profile_with(&merge_dst, "claude", "team", false, false).unwrap();
+        save_profile_file_with(
+            &merge_dst,
+            "claude",
+            "team",
+            "config",
+            "{\n  \"env\": {\n    \"ANTHROPIC_API_KEY\": \"sk-ant-LOCAL-REAL-KEY-111\",\n    \"ANTHROPIC_BASE_URL\": \"https://old-claude.dev\",\n    \"ANTHROPIC_MODEL\": \"claude-3-5-sonnet\"\n  }\n}\n",
+        )
+        .unwrap();
+        create_profile_with(&merge_dst, "gemini", "gem", false, false).unwrap();
+        save_profile_file_with(
+            &merge_dst,
+            "gemini",
+            "gem",
+            "auth",
+            "GEMINI_API_KEY=AIzaLOCALREAL9999\nGOOGLE_GEMINI_BASE_URL=https://old-gem.dev\n",
+        )
+        .unwrap();
+        create_profile_with(&merge_dst, "qwen", "coder", false, false).unwrap();
+        save_profile_file_with(
+            &merge_dst,
+            "qwen",
+            "coder",
+            "auth",
+            "OPENAI_API_KEY=sk-qwen-LOCAL-REAL-222\nOPENAI_BASE_URL=https://old-qwen.dev/v1\n",
+        )
+        .unwrap();
+
+        let merge_res = import_backup_with(&merge_dst, &backup_path, None, "overwrite").unwrap();
+        assert_eq!(merge_res.overwritten, 3);
+        assert_eq!(merge_res.imported, 2);
+
+        let claude_after = list_profiles_with(&merge_dst, "claude").unwrap();
+        assert_eq!(claude_after[0].model, "claude-sonnet-4-6");
+        assert!(claude_after[0].has_auth);
+        let claude_cfg = read_profile_file_with(&merge_dst, "claude", "team", "config").unwrap();
+        assert!(claude_cfg.contains("sk-ant-LOCAL-REAL-KEY-111"));
+
+        let gem_after = list_profiles_with(&merge_dst, "gemini").unwrap();
+        assert_eq!(gem_after[0].base_url, "https://proxy.gem.dev");
+        assert!(gem_after[0].has_auth);
+        let gem_env = read_profile_file_with(&merge_dst, "gemini", "gem", "auth").unwrap();
+        assert!(gem_env.contains("GEMINI_API_KEY=AIzaLOCALREAL9999"));
+
+        let qwen_after = list_profiles_with(&merge_dst, "qwen").unwrap();
+        assert_eq!(qwen_after[0].base_url, "https://new.qwen.example/v1");
+        assert!(qwen_after[0].has_auth);
+        let qwen_env = read_profile_file_with(&merge_dst, "qwen", "coder", "auth").unwrap();
+        assert!(qwen_env.contains("OPENAI_API_KEY=sk-qwen-LOCAL-REAL-222"));
     }
 }

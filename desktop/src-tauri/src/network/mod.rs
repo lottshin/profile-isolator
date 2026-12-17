@@ -117,6 +117,17 @@ fn strip_suffix_ci<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
 
 fn normalize_openai_models_url(scheme: &str, authority: &str, path: &str) -> String {
     let mut p = path;
+    loop {
+        if let Some(rest) = strip_suffix_ci(p, "/chat/completions") {
+            p = rest;
+        } else if let Some(rest) = strip_suffix_ci(p, "/completions") {
+            p = rest;
+        } else if let Some(rest) = strip_suffix_ci(p, "/responses") {
+            p = rest;
+        } else {
+            break;
+        }
+    }
     while let Some(trimmed) = strip_suffix_ci(p, "/v1/v1") {
         p = &p[..trimmed.len() + 3];
     }
@@ -220,11 +231,20 @@ pub(crate) fn resolve_probe_endpoint(
             ProbeAuthStyle::Gemini,
         ),
         "opencode" => {
-            let target_lower = format!("{authority}{path}").to_ascii_lowercase();
+            let authority_lower = authority.to_ascii_lowercase();
+            let path_lower = path.to_ascii_lowercase();
+            let target_lower = format!("{authority_lower}{path_lower}");
             if target_lower.contains("anthropic") {
                 (
                     normalize_anthropic_models_url(scheme, authority, &path),
                     ProbeAuthStyle::Anthropic,
+                )
+            } else if authority_lower.contains("generativelanguage.googleapis.com")
+                && !path_lower.contains("/openai")
+            {
+                (
+                    normalize_gemini_models_url(scheme, authority, &path),
+                    ProbeAuthStyle::Gemini,
                 )
             } else {
                 (
@@ -1008,6 +1028,43 @@ mod tests {
             resolve_probe_endpoint("codex", Some("http://127.0.0.1:8080/v1")).unwrap(),
             (
                 "http://127.0.0.1:8080/v1/models".into(),
+                ProbeAuthStyle::Bearer
+            )
+        );
+        assert_eq!(
+            resolve_probe_endpoint("codex", Some("https://api.openai.com/v1/chat/completions"))
+                .unwrap(),
+            (
+                "https://api.openai.com/v1/models".into(),
+                ProbeAuthStyle::Bearer
+            )
+        );
+        assert_eq!(
+            resolve_probe_endpoint("codex", Some("https://api.openai.com/v1/responses")).unwrap(),
+            (
+                "https://api.openai.com/v1/models".into(),
+                ProbeAuthStyle::Bearer
+            )
+        );
+        assert_eq!(
+            resolve_probe_endpoint(
+                "opencode",
+                Some("https://generativelanguage.googleapis.com/v1beta")
+            )
+            .unwrap(),
+            (
+                "https://generativelanguage.googleapis.com/v1beta/models".into(),
+                ProbeAuthStyle::Gemini
+            )
+        );
+        assert_eq!(
+            resolve_probe_endpoint(
+                "opencode",
+                Some("https://generativelanguage.googleapis.com/v1beta/openai")
+            )
+            .unwrap(),
+            (
+                "https://generativelanguage.googleapis.com/v1beta/openai/models".into(),
                 ProbeAuthStyle::Bearer
             )
         );

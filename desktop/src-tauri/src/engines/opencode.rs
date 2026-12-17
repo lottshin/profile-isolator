@@ -221,12 +221,17 @@ pub fn summarize_opencode(config_text: &str, auth_text: &str) -> (ConfigSummary,
     )
 }
 
+fn is_unmasked_non_empty(s: &str) -> bool {
+    let t = s.trim();
+    !t.is_empty() && !super::dotenv::is_masked_dotenv_value(t)
+}
+
 fn json_contains_api_key(v: &serde_json::Value) -> bool {
     match v {
         serde_json::Value::Object(map) => {
             for (k, val) in map {
                 if (k.eq_ignore_ascii_case("apiKey") || k.eq_ignore_ascii_case("api_key"))
-                    && val.as_str().is_some_and(|s| !s.trim().is_empty())
+                    && val.as_str().is_some_and(is_unmasked_non_empty)
                 {
                     return true;
                 }
@@ -266,7 +271,7 @@ fn json_auth_has_credential(v: &serde_json::Value) -> bool {
     match v {
         serde_json::Value::Object(map) => {
             for (k, val) in map {
-                if is_auth_value_field(k) && val.as_str().is_some_and(|s| !s.trim().is_empty()) {
+                if is_auth_value_field(k) && val.as_str().is_some_and(is_unmasked_non_empty) {
                     return true;
                 }
                 if json_auth_has_credential(val) {

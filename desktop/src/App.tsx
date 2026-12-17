@@ -4,6 +4,7 @@ import {
   type AppView,
   type EngineId,
   type PlatformInfo,
+  type PlatformOs,
   type UpdateInfo,
 } from "./types/api";
 import { api } from "./lib/api";
@@ -285,6 +286,26 @@ export default function App() {
     if (actions.modalProps.open) setModalMounted(true);
   }, [actions.modalProps.open]);
 
+  const versionBadge = useMemo(() => {
+    const raw = sys.aboutInfo?.version?.trim() ?? "";
+    const m = raw.match(/^v?(\d+)\.(\d+)/);
+    return m ? `v${m[1]}.${m[2]}` : dict.appVersionBadge;
+  }, [sys.aboutInfo?.version, dict.appVersionBadge]);
+
+  const handleSwitchMockOsWithUpdate = useCallback(
+    (os: PlatformOs) => {
+      void Promise.resolve(sys.handleSwitchMockOs(os)).then(() => {
+        void api
+          .checkUpdate()
+          .then((info) => setUpdateInfo(info))
+          .catch(() => {
+            /* ignore */
+          });
+      });
+    },
+    [sys]
+  );
+
   const target = inspector.inspectedTarget;
   const inspectedKey = target ? `${target.engineKey}:${target.name}` : "";
 
@@ -303,8 +324,9 @@ export default function App() {
         onToggleMaximize={winControls.toggleMaximize}
         onCloseWindow={winControls.close}
         isMockMode={api.isMockMode()}
-        onSwitchMockOs={api.isMockMode() ? sys.handleSwitchMockOs : undefined}
+        onSwitchMockOs={api.isMockMode() ? handleSwitchMockOsWithUpdate : undefined}
         hasUpdate={Boolean(updateInfo?.hasUpdate)}
+        versionBadge={versionBadge}
         drawerOpen={inspector.drawerFields.open}
         overlay={
           <>

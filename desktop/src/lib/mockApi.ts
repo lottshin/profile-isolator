@@ -26,9 +26,10 @@ import type {
   UpdateInfo,
 } from "../types/api";
 import {
-  containsMaskedSecretPlaceholder,
+  isMaskedSecretString,
   MASK_PLACEHOLDER,
   maskSecretTextLocal,
+  mergeRedactedSecretsLocal,
   parseClaudeConfig,
   parseCodexAuth,
   parseCodexConfig,
@@ -36,6 +37,7 @@ import {
   parseOpenCodeConfig,
   parseQwenConfig,
   safeParseJsonObject,
+  stripMaskedSecretsLocal,
   validateFileLocal,
 } from "./configParser";
 import { extractHost, validateProfileName } from "./format";
@@ -314,15 +316,34 @@ function normalizeMockProbeEndpoint(engine: string, rawBaseUrl: string): string 
     .split(/[?#]/)[0]
     .replace(/\/+$/, "");
 
-  if (engine === "claude" || (engine === "opencode" && chosen.toLowerCase().includes("anthropic"))) {
-    const stripped = chosen.replace(/\/v1\/messages$/i, "").replace(/\/messages$/i, "").replace(/\/v1$/i, "");
+  const lower = chosen.toLowerCase();
+  if (engine === "claude" || (engine === "opencode" && lower.includes("anthropic"))) {
+    const stripped = chosen
+      .replace(/\/v1\/messages$/i, "")
+      .replace(/\/messages$/i, "")
+      .replace(/\/v1\/models$/i, "")
+      .replace(/\/v1$/i, "");
     return `${stripped}/v1/models`;
   }
-  if (engine === "gemini") {
-    const stripped = chosen.replace(/\/v1beta$/i, "").replace(/\/v1$/i, "");
+  if (
+    engine === "gemini" ||
+    (engine === "opencode" &&
+      lower.includes("generativelanguage.googleapis.com") &&
+      !lower.includes("/openai"))
+  ) {
+    const stripped = chosen
+      .replace(/\/v1beta\/models$/i, "")
+      .replace(/\/v1beta$/i, "")
+      .replace(/\/v1\/models$/i, "")
+      .replace(/\/v1$/i, "");
     return `${stripped}/v1beta/models`;
   }
-  return `${chosen}/models`;
+  const stripped = chosen
+    .replace(/\/chat\/completions$/i, "")
+    .replace(/\/completions$/i, "")
+    .replace(/\/responses$/i, "")
+    .replace(/\/models$/i, "");
+  return `${stripped}/models`;
 }
 
 const engineSettings: Record<string, IsolatorSettings> = {
@@ -693,6 +714,11 @@ function toSummary(engineKey: string, rec: MockProfileRecord): ProfileSummary {
   let hasCatalog = false;
   let hasAuth = false;
 
+  const hasRealKey = (k: string) => {
+    const t = k.trim();
+    return Boolean(t) && t !== "sk-REPLACE_ME" && !isMaskedSecretString(t);
+  };
+
   if (engineKey === "codex") {
     const parsed = parseCodexConfig(rec.config);
     const auth = parseCodexAuth(rec.auth);
@@ -701,21 +727,28 @@ function toSummary(engineKey: string, rec: MockProfileRecord): ProfileSummary {
     providerName = parsed.providerName;
     baseUrl = parsed.baseUrl;
     hasCatalog = rec.config.includes("model_catalog_json");
-    hasAuth = Boolean(auth.apiKey.trim());
+    hasAuth = hasRealKey(auth.apiKey);
   } else if (engineKey === "claude") {
     const parsed = parseClaudeConfig(rec.config);
+    const rawCfg = safeParseJsonObject(rec.config);
+    const envObj =
+      rawCfg.env && typeof rawCfg.env === "object" && !Array.isArray(rawCfg.env)
+        ? (rawCfg.env as Record<string, unknown>)
+        : {};
+    const legacyKey = typeof envObj.ANTHROPIC_API_KEY === "string" ? envObj.ANTHROPIC_API_KEY : "";
     model = parsed.model || parsed.opusModel || parsed.sonnetModel || parsed.haikuModel;
     baseUrl = parsed.baseUrl;
     provider = extractHost(baseUrl);
     providerName = provider;
-    hasAuth = Boolean(parsed.authToken.trim()) || rec.auth.trim().length > 2;
+    hasAuth =
+      hasRealKey(parsed.authToken) || hasRealKey(legacyKey) || rec.auth.trim().length > 2;
   } else if (engineKey === "gemini") {
     const parsed = parseGeminiConfig(rec.config, rec.auth);
     model = parsed.model;
     baseUrl = parsed.baseUrl;
     provider = extractHost(baseUrl) || "Google Gemini";
     providerName = baseUrl ? extractHost(baseUrl) : "Google Gemini";
-    hasAuth = Boolean(parsed.apiKey.trim());
+    hasAuth = hasRealKey(parsed.apiKey);
   } else if (engineKey === "opencode") {
     const parsed = parseOpenCodeConfig(rec.config, rec.auth);
     model = parsed.model;
@@ -724,14 +757,14 @@ function toSummary(engineKey: string, rec: MockProfileRecord): ProfileSummary {
     providerName = parsed.providerId
       ? parsed.providerId.charAt(0).toUpperCase() + parsed.providerId.slice(1)
       : "OpenCode";
-    hasAuth = Boolean(parsed.apiKey.trim());
+    hasAuth = hasRealKey(parsed.apiKey);
   } else if (engineKey === "qwen") {
     const parsed = parseQwenConfig(rec.config, rec.auth);
     model = parsed.model;
     baseUrl = parsed.baseUrl;
     provider = extractHost(baseUrl) || "DashScope / Qwen";
     providerName = baseUrl ? extractHost(baseUrl) : "DashScope / Qwen";
-    hasAuth = Boolean(parsed.apiKey.trim());
+    hasAuth = hasRealKey(parsed.apiKey);
   }
 
   const shared = rec.sessionMode === "shared" || rec.sessionMode === "project-view";
@@ -1761,10 +1794,16 @@ export const mockBackend = {
     // Validate all entries before mutating store
     for (const [engine, items] of Object.entries(archive.profilesByEngine)) {
       getEngineInfo(engine);
+      const seenLower = new Set<string>();
       for (const item of items) {
         if (validateProfileName(item.name)) {
           throw new Error(`Invalid profile name "${item.name}"`);
         }
+        const lower = item.name.trim().toLowerCase();
+        if (seenLower.has(lower)) {
+          throw new Error(`Duplicate profile "${item.name}" for engine "${engine}" inside backup.`);
+        }
+        seenLower.add(lower);
       }
     }
 
@@ -1782,24 +1821,32 @@ export const mockBackend = {
             skipped += 1;
             continue;
           }
-          const keepConfig =
-            archive.mode === "redacted" &&
-            containsMaskedSecretPlaceholder(item.config) &&
-            !containsMaskedSecretPlaceholder(existing.config);
-          const keepAuth =
-            archive.mode === "redacted" &&
-            containsMaskedSecretPlaceholder(item.auth) &&
-            !containsMaskedSecretPlaceholder(existing.auth);
-          if (!keepConfig) existing.config = item.config;
-          if (!keepAuth) existing.auth = item.auth;
+          if (archive.mode === "redacted") {
+            existing.config = mergeRedactedSecretsLocal(
+              engine,
+              "config",
+              existing.config,
+              item.config
+            );
+            existing.auth = mergeRedactedSecretsLocal(engine, "auth", existing.auth, item.auth);
+          } else {
+            existing.config = item.config;
+            existing.auth = item.auth;
+          }
           existing.sessionMode = item.sessionMode;
           overwritten += 1;
           engineCounts[engine] = (engineCounts[engine] ?? 0) + 1;
         } else {
           list.push({
             name: item.name,
-            config: item.config,
-            auth: item.auth,
+            config:
+              archive.mode === "redacted"
+                ? stripMaskedSecretsLocal(engine, "config", item.config)
+                : item.config,
+            auth:
+              archive.mode === "redacted"
+                ? stripMaskedSecretsLocal(engine, "auth", item.auth)
+                : item.auth,
             isActive: false,
             sessionMode: item.sessionMode,
             projectViewCwd: null,

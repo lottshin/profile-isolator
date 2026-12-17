@@ -85,6 +85,7 @@ interface ProfileInspectorDrawerProps {
   focusRenameSignal: number;
   focusCredentialsSignal: number;
   saving: boolean;
+  filesLoading?: boolean;
   sessionPolicyBusy: boolean;
   launchBusy: boolean;
   busy: boolean;
@@ -131,6 +132,7 @@ export function buildConnectionTestParams({
   let apiKey = "";
   let model = "";
   let keyDirty = authDirty;
+  let baseUrlDirty = configDirty;
   let claudeAuthHeader: "bearer" | "x-api-key" | null = null;
 
   if (engineKey === "codex") {
@@ -163,17 +165,20 @@ export function buildConnectionTestParams({
     baseUrl = parsed.baseUrl;
     model = parsed.model;
     apiKey = parsed.apiKey;
+    baseUrlDirty = authDirty;
   } else if (engineKey === "opencode") {
     const parsed = parseOpenCodeConfig(configDraft, authDraft);
+    const inlineKey = parseOpenCodeConfig(configDraft, "{}").apiKey.trim();
     baseUrl = parsed.baseUrl;
     model = parsed.model;
     apiKey = parsed.apiKey;
-    keyDirty = authDirty || configDirty;
+    keyDirty = authDirty || (configDirty && Boolean(inlineKey));
   } else if (engineKey === "qwen") {
     const parsed = parseQwenConfig(configDraft, authDraft);
     baseUrl = parsed.baseUrl;
     model = parsed.model;
     apiKey = parsed.apiKey;
+    baseUrlDirty = authDirty;
   }
 
   const trimmedBaseUrl = baseUrl.trim();
@@ -183,7 +188,7 @@ export function buildConnectionTestParams({
     trimmedKey.includes(MASK_PLACEHOLDER) ||
     (trimmedKey.endsWith("...") && trimmedKey.length <= 12);
   const useSavedKey = !keyDirty || isMasked;
-  const resolvedBaseUrl = trimmedBaseUrl || (configDirty ? "" : null);
+  const resolvedBaseUrl = trimmedBaseUrl || (baseUrlDirty ? "" : null);
 
   return {
     engine: engineKey,
@@ -236,6 +241,7 @@ export function ProfileInspectorDrawer({
   focusRenameSignal,
   focusCredentialsSignal,
   saving,
+  filesLoading = false,
   sessionPolicyBusy,
   launchBusy,
   busy,
@@ -381,7 +387,7 @@ export function ProfileInspectorDrawer({
   };
 
   const handleTestConnection = async () => {
-    if (testingConnection || saving) return;
+    if (testingConnection || saving || filesLoading) return;
     const seq = ++testSeqRef.current;
     setTestingConnection(true);
     setConnectionTestResult(null);
@@ -623,7 +629,7 @@ export function ProfileInspectorDrawer({
               launchBusy={launchBusy}
               launchNotice={launchNotice}
               onDismissLaunchNotice={onDismissLaunchNotice}
-              busy={busy || saving}
+              busy={busy || saving || filesLoading}
               testingConnection={testingConnection}
               connectionTestResult={connectionTestResult}
               onTestConnection={() => void handleTestConnection()}
@@ -676,7 +682,7 @@ export function ProfileInspectorDrawer({
               type="button"
               className="btn btn-xs btn-ghost"
               onClick={onReloadAll}
-              disabled={saving || launchBusy}
+              disabled={saving || launchBusy || filesLoading}
               title={dict.common.reload}
             >
               <RefreshIcon size={12} />
@@ -690,7 +696,7 @@ export function ProfileInspectorDrawer({
               type="button"
               className="btn btn-soft"
               onClick={onSaveAll}
-              disabled={saving || !hasDirty || hasValidationErr}
+              disabled={saving || filesLoading || !hasDirty || hasValidationErr}
             >
               <SaveIcon size={13} />
               <span>{saving ? dict.common.saving : dict.common.save}</span>
@@ -703,7 +709,7 @@ export function ProfileInspectorDrawer({
                 type="button"
                 className="btn btn-primary split-btn-main"
                 onClick={onLaunchCli}
-                disabled={launchBusy || saving || hasValidationErr}
+                disabled={launchBusy || saving || filesLoading || hasValidationErr}
               >
                 {launchBusy ? (
                   <span className="spinner" aria-hidden="true" />
@@ -724,7 +730,7 @@ export function ProfileInspectorDrawer({
                 aria-expanded={launchMenuOpen}
                 aria-label={dict.inspector.launchMoreOptions}
                 title={dict.inspector.launchMoreOptions}
-                disabled={launchBusy || saving || hasValidationErr}
+                disabled={launchBusy || saving || filesLoading || hasValidationErr}
                 onClick={() => setLaunchMenuOpen((v) => !v)}
               >
                 <ChevronDownIcon size={13} />

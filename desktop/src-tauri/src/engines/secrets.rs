@@ -2,8 +2,10 @@
 
 use super::dotenv::{
     find_dotenv_masked_overwrite, has_masked_dotenv_secret, has_real_dotenv_secret,
-    is_masked_dotenv_value, mask_dotenv_secrets,
+    is_masked_dotenv_value, is_secret_env_key, mask_dotenv_secrets,
+    merge_dotenv_preserving_secrets, strip_masked_dotenv_secrets,
 };
+use super::opencode::strip_jsonc;
 use crate::error::AppResult;
 use crate::platform::fs_link::write_file_atomic;
 use regex::Regex;
@@ -113,6 +115,218 @@ pub fn has_real_secret(text: &str) -> bool {
     any_regex_secret_matching(text, is_real) || has_real_dotenv_secret(text)
 }
 
+pub fn is_json_secret_key(key: &str) -> bool {
+    is_secret_env_key(key)
+        || matches!(
+            key.to_ascii_lowercase().as_str(),
+            "accesstoken"
+                | "refreshtoken"
+                | "apikey"
+                | "api_key"
+                | "auth_token"
+                | "bearer_token"
+                | "token"
+                | "secret"
+                | "password"
+                | "key"
+                | "access"
+                | "refresh"
+        )
+}
+
+fn is_real_secret_str(val: &str) -> bool {
+    let trimmed = val.trim();
+    !trimmed.is_empty() && trimmed != "sk-REPLACE_ME" && !is_masked_dotenv_value(trimmed)
+}
+
+fn strip_masked_json_value(val: &mut serde_json::Value, parent_key: Option<&str>) -> bool {
+    let mut changed = false;
+    let remove_when_masked = matches!(parent_key, Some("env" | "options"));
+    match val {
+        serde_json::Value::Object(map) => {
+            let mut to_remove = Vec::new();
+            for (k, child) in map.iter_mut() {
+                if let serde_json::Value::String(s) = child {
+                    if is_json_secret_key(k) && is_masked_dotenv_value(s) {
+                        if remove_when_masked {
+                            to_remove.push(k.clone());
+                        } else {
+                            s.clear();
+                        }
+                        changed = true;
+                        continue;
+                    }
+                }
+                if strip_masked_json_value(child, Some(k.as_str())) {
+                    changed = true;
+                }
+            }
+            for k in to_remove {
+                map.remove(&k);
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                if strip_masked_json_value(item, None) {
+                    changed = true;
+                }
+            }
+        }
+        _ => {}
+    }
+    changed
+}
+
+fn json_object_has_real_secret(val: &serde_json::Value) -> bool {
+    match val {
+        serde_json::Value::Object(map) => map.iter().any(|(k, v)| match v {
+            serde_json::Value::String(s) => is_json_secret_key(k) && is_real_secret_str(s),
+            serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
+                json_object_has_real_secret(v)
+            }
+            _ => false,
+        }),
+        serde_json::Value::Array(arr) => arr.iter().any(json_object_has_real_secret),
+        _ => false,
+    }
+}
+
+fn restore_real_json_secrets(existing: &serde_json::Value, incoming: &mut serde_json::Value) {
+    let (serde_json::Value::Object(ex_map), serde_json::Value::Object(inc_map)) =
+        (existing, incoming)
+    else {
+        return;
+    };
+
+    for (k, ex_child) in ex_map {
+        match ex_child {
+            serde_json::Value::String(s) if is_json_secret_key(k) && is_real_secret_str(s) => {
+                let inc_already_real = inc_map
+                    .get(k)
+                    .and_then(|v| v.as_str())
+                    .is_some_and(is_real_secret_str);
+                if !inc_already_real {
+                    inc_map.insert(k.clone(), serde_json::Value::String(s.clone()));
+                }
+            }
+            serde_json::Value::Object(_) if json_object_has_real_secret(ex_child) => {
+                if let Some(inc_child) = inc_map.get_mut(k) {
+                    if inc_child.is_object() {
+                        restore_real_json_secrets(ex_child, inc_child);
+                    }
+                } else if k == "env" {
+                    let mut env_obj = serde_json::Value::Object(serde_json::Map::new());
+                    restore_real_json_secrets(ex_child, &mut env_obj);
+                    inc_map.insert(k.clone(), env_obj);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Strip masked secret placeholders (`<4 chars>...` / `••••••••`) from redacted backup content
+/// before writing a new profile to disk so unconfigured profiles never display fake keys or false
+/// `Configured` status.
+pub fn strip_masked_secrets(engine_key: &str, which: &str, text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    if matches!(engine_key, "gemini" | "qwen") && which != "config" {
+        return strip_masked_dotenv_secrets(text);
+    }
+    if engine_key == "codex" && which == "config" {
+        return RE_TOML_SECRETS
+            .replace_all(text, |caps: &regex::Captures<'_>| {
+                let full = &caps[0];
+                let head = &caps[1];
+                let tail = &caps[3];
+                let val_start = caps.get(2).map_or(0, |m| m.start()) - caps.get(0).unwrap().start();
+                let val_end = caps.get(3).map_or(0, |m| m.start()) - caps.get(0).unwrap().start();
+                if is_masked_dotenv_value(&full[val_start..val_end]) {
+                    format!("{head}{tail}")
+                } else {
+                    full.to_string()
+                }
+            })
+            .into_owned();
+    }
+
+    let cleaned = strip_jsonc(text);
+    if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&cleaned) {
+        if strip_masked_json_value(&mut val, None) {
+            if let Ok(pretty) = serde_json::to_string_pretty(&val) {
+                return format!("{pretty}\n");
+            }
+        }
+        return text.to_string();
+    }
+
+    RE_JSON_SECRETS
+        .replace_all(text, |caps: &regex::Captures<'_>| {
+            let full = &caps[0];
+            let head = &caps[1];
+            let tail = &caps[3];
+            let val_start = caps.get(2).map_or(0, |m| m.start()) - caps.get(0).unwrap().start();
+            let val_end = caps.get(3).map_or(0, |m| m.start()) - caps.get(0).unwrap().start();
+            if is_masked_dotenv_value(&full[val_start..val_end]) {
+                format!("{head}{tail}")
+            } else {
+                full.to_string()
+            }
+        })
+        .into_owned()
+}
+
+/// Resolve the content to write when overwriting an existing profile file during a `"redacted"`
+/// backup import.
+///
+/// - For mixed config+secret files (Claude `settings.json`, OpenCode `opencode.json`, Gemini/Qwen
+///   `.env`), updates non-secret settings (such as `Model` and `Base URL`) while restoring all
+///   real secret values from `existing`.
+/// - For pure credential files (`auth.json`, `.credentials.json`), returns `None` when `existing`
+///   already holds real credentials so exact formatting and OAuth tokens stay untouched.
+pub fn merge_redacted_secrets(
+    engine_key: &str,
+    which: &str,
+    existing: &str,
+    incoming: &str,
+) -> Option<String> {
+    if !has_real_secret(existing) {
+        return Some(strip_masked_secrets(engine_key, which, incoming));
+    }
+
+    if matches!(engine_key, "gemini" | "qwen") && which != "config" {
+        return Some(merge_dotenv_preserving_secrets(existing, incoming));
+    }
+
+    if matches!(engine_key, "claude" | "opencode") && which == "config" {
+        let ex_clean = strip_jsonc(existing);
+        let inc_clean = strip_jsonc(incoming);
+        let (Ok(ex_val), Ok(mut inc_val)) = (
+            serde_json::from_str::<serde_json::Value>(&ex_clean),
+            serde_json::from_str::<serde_json::Value>(&inc_clean),
+        ) else {
+            return None;
+        };
+        if !ex_val.is_object() || !inc_val.is_object() {
+            return None;
+        }
+        // Restore matching real secrets in-place first (preserving original key order),
+        // then strip any remaining un-restored masked placeholders.
+        restore_real_json_secrets(&ex_val, &mut inc_val);
+        strip_masked_json_value(&mut inc_val, None);
+        return serde_json::to_string_pretty(&inc_val)
+            .ok()
+            .map(|s| format!("{s}\n"));
+    }
+
+    if has_masked_secret_placeholder(incoming) || !has_real_secret(incoming) {
+        return None;
+    }
+    Some(incoming.to_string())
+}
+
 /// Atomically write UTF-8 text to a file, creating parent directories if needed.
 pub fn write_text(path: &Path, content: &str) -> AppResult<()> {
     write_file_atomic(path, content.as_bytes(), false)
@@ -201,6 +415,62 @@ mod tests {
         assert!(!masked_oc.contains("987654321"));
         assert!(!masked_oc.contains("Gci12345"));
         assert!(find_masked_secret_overwrite(oc_auth, &masked_oc).is_some());
+    }
+
+    #[test]
+    fn strips_and_merges_redacted_json_and_dotenv_secrets() {
+        let codex_masked = "{\n  \"OPENAI_API_KEY\": \"sk-l...\"\n}\n";
+        assert_eq!(
+            strip_masked_secrets("codex", "auth", codex_masked),
+            "{\n  \"OPENAI_API_KEY\": \"\"\n}\n"
+        );
+
+        let claude_existing = serde_json::json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://old.proxy.dev",
+                "ANTHROPIC_AUTH_TOKEN": "sk-ant-real-token-999",
+                "ANTHROPIC_MODEL": "claude-3-5-sonnet"
+            }
+        })
+        .to_string();
+        let claude_incoming = serde_json::json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://new.proxy.dev",
+                "ANTHROPIC_AUTH_TOKEN": "sk-a...",
+                "ANTHROPIC_MODEL": "claude-sonnet-4-6"
+            }
+        })
+        .to_string();
+
+        // Stripping for a new profile drops masked ANTHROPIC_AUTH_TOKEN while keeping URL + model
+        let stripped_claude: serde_json::Value =
+            serde_json::from_str(&strip_masked_secrets("claude", "config", &claude_incoming))
+                .unwrap();
+        assert!(stripped_claude["env"].get("ANTHROPIC_AUTH_TOKEN").is_none());
+        assert_eq!(
+            stripped_claude["env"]["ANTHROPIC_BASE_URL"],
+            "https://new.proxy.dev"
+        );
+        assert_eq!(
+            stripped_claude["env"]["ANTHROPIC_MODEL"],
+            "claude-sonnet-4-6"
+        );
+
+        // Merging onto an existing profile updates URL + model AND keeps real ANTHROPIC_AUTH_TOKEN
+        let merged_claude: serde_json::Value = serde_json::from_str(
+            &merge_redacted_secrets("claude", "config", &claude_existing, &claude_incoming)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            merged_claude["env"]["ANTHROPIC_AUTH_TOKEN"],
+            "sk-ant-real-token-999"
+        );
+        assert_eq!(
+            merged_claude["env"]["ANTHROPIC_BASE_URL"],
+            "https://new.proxy.dev"
+        );
+        assert_eq!(merged_claude["env"]["ANTHROPIC_MODEL"], "claude-sonnet-4-6");
     }
 
     #[cfg(unix)]
