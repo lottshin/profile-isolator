@@ -298,7 +298,7 @@ export function SettingsView({
             <div className="about-title-row">
               <h2 className="card-heading">{aboutInfo?.name ?? dict.appName}</h2>
               <span className="pill-badge pill-accent mono">
-                v{aboutInfo?.version ?? "2.0.1"}
+                v{aboutInfo?.version ?? "2.0.2"}
               </span>
               <span className="pill-badge">{aboutInfo?.license ?? "MIT"}</span>
             </div>
