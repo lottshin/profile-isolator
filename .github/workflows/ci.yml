@@ -385,9 +385,23 @@ jobs:
         run: |
           set -euo pipefail
           bash ../scripts/build-macos-icon.sh
+          ICON_CONFIG='{"bundle":{"icon":["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico","icons/Assets.car"]}}'
+
+          echo "=== Building macOS binaries (${TARGET}) ==="
+          npm run tauri build -- --target "${TARGET}" --no-bundle --config "${ICON_CONFIG}"
+
+          PI_BIN="src-tauri/target/${TARGET}/release/pi"
+          if [ ! -x "${PI_BIN}" ]; then
+            echo "Expected executable pi binary missing: ${PI_BIN}" >&2
+            exit 1
+          fi
+          # Tauri signs Contents/MacOS/<main> before secondary [[bin]]s. On arm64 ld64
+          # auto-linker-signs pi, while on x86_64 it stays unsigned and fails codesign.
+          codesign --force --sign - "${PI_BIN}"
+
           max_attempts=3
           for attempt in $(seq 1 "${max_attempts}"); do
-            echo "=== macOS DMG build attempt ${attempt}/${max_attempts} (${TARGET}) ==="
+            echo "=== macOS DMG bundle attempt ${attempt}/${max_attempts} (${TARGET}) ==="
             open -g -a Finder || true
             sleep 2
             for vol in /Volumes/"Profile Isolator"*; do
@@ -396,28 +410,24 @@ jobs:
                 hdiutil detach "${vol}" -force || true
               fi
             done
+            rm -rf "src-tauri/target/${TARGET}/release/bundle/macos/Profile Isolator.app"
             rm -f "src-tauri/target/${TARGET}/release/bundle/macos"/rw.*.dmg \
                   "src-tauri/target/${TARGET}/release/bundle/dmg"/rw.*.dmg
 
-            if npm run tauri build -- --target "${TARGET}" --bundles dmg \
-              --config '{"bundle":{"icon":["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico","icons/Assets.car"]}}'; then
+            if npm run tauri bundle -- --target "${TARGET}" --bundles dmg --config "${ICON_CONFIG}"; then
               break
             else
               status=$?
             fi
 
             if [ "${attempt}" -lt "${max_attempts}" ]; then
-              echo "macOS DMG build attempt ${attempt} failed (exit ${status}); retrying in 5s..." >&2
+              echo "macOS DMG bundle attempt ${attempt} failed (exit ${status}); retrying in 5s..." >&2
               sleep 5
             else
-              echo "macOS DMG build failed after ${max_attempts} attempts (exit ${status})." >&2
+              echo "macOS DMG bundle failed after ${max_attempts} attempts (exit ${status})." >&2
               exit "${status}"
             fi
           done
-          if [ ! -x "src-tauri/target/${TARGET}/release/pi" ]; then
-            echo "Expected executable pi binary missing: src-tauri/target/${TARGET}/release/pi" >&2
-            exit 1
-          fi
 
       - name: Build Windows portable exe & NSIS installer
         if: matrix.os == 'windows-latest'
