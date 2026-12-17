@@ -361,6 +361,7 @@ pub async fn cmd_test_connection(
     api_key: Option<String>,
     model: Option<String>,
     profile_name: Option<String>,
+    auth_header: Option<String>,
 ) -> Result<ConnectionTestResult, String> {
     blocking(move || {
         test_connection(
@@ -369,6 +370,7 @@ pub async fn cmd_test_connection(
             api_key.as_deref(),
             model.as_deref(),
             profile_name.as_deref(),
+            auth_header.as_deref(),
         )
     })
     .await

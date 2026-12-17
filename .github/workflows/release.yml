@@ -451,7 +451,7 @@ jobs:
             echo 'scoop install lottshin/profile-isolator'
             echo '```'
             echo ""
-            echo 'Upgrade with `scoop update lottshin/profile-isolator`.'
+            echo 'Upgrade with `scoop update; scoop update profile-isolator`.'
             echo ""
             echo "### Platform Notes"
             echo ""

@@ -125,11 +125,13 @@ export function buildConnectionTestParams({
   apiKey: string | null;
   model: string | null;
   profileName: string | null;
+  authHeader: "bearer" | "x-api-key" | null;
 } {
   let baseUrl = "";
   let apiKey = "";
   let model = "";
   let keyDirty = authDirty;
+  let claudeAuthHeader: "bearer" | "x-api-key" | null = null;
 
   if (engineKey === "codex") {
     const cfg = parseCodexConfig(configDraft);
@@ -142,13 +144,18 @@ export function buildConnectionTestParams({
     baseUrl = cfg.baseUrl;
     model = cfg.model || cfg.opusModel || cfg.sonnetModel || cfg.haikuModel;
     apiKey = cfg.authToken;
-    if (!apiKey) {
+    if (apiKey.trim()) {
+      claudeAuthHeader = "bearer";
+    } else {
       const raw = safeParseJsonObject(configDraft);
       const env =
         raw.env && typeof raw.env === "object" && !Array.isArray(raw.env)
           ? (raw.env as Record<string, unknown>)
           : {};
-      if (typeof env.ANTHROPIC_API_KEY === "string") apiKey = env.ANTHROPIC_API_KEY;
+      if (typeof env.ANTHROPIC_API_KEY === "string" && env.ANTHROPIC_API_KEY.trim()) {
+        apiKey = env.ANTHROPIC_API_KEY;
+        claudeAuthHeader = "x-api-key";
+      }
     }
     keyDirty = configDirty;
   } else if (engineKey === "gemini") {
@@ -175,14 +182,16 @@ export function buildConnectionTestParams({
   const isMasked =
     trimmedKey.includes(MASK_PLACEHOLDER) ||
     (trimmedKey.endsWith("...") && trimmedKey.length <= 12);
-  const useSavedKey = !keyDirty || !trimmedKey || isMasked;
+  const useSavedKey = !keyDirty || isMasked;
+  const resolvedBaseUrl = trimmedBaseUrl || (configDirty ? "" : null);
 
   return {
     engine: engineKey,
-    baseUrl: trimmedBaseUrl || null,
+    baseUrl: resolvedBaseUrl,
     apiKey: useSavedKey ? null : trimmedKey,
     model: trimmedModel || null,
     profileName: useSavedKey ? profileName : null,
+    authHeader: useSavedKey ? null : claudeAuthHeader,
   };
 }
 

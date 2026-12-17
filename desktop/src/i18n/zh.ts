@@ -342,7 +342,7 @@ export const zh: Dictionary = {
     backupPassphrasePlaceholder: "至少 8 位字符",
     backupPassphraseConfirmLabel: "确认口令",
     backupPassphraseConfirmPlaceholder: "再次输入口令",
-    backupPassphraseTooShort: "口令至少需要 8 位字符。",
+    backupPassphraseTooShort: "口令至少需要 8 位非空白字符。",
     backupPassphraseMismatch: "两次输入的口令不一致。",
     backupExportBtn: "导出备份",
     backupExportingBtn: "导出中…",

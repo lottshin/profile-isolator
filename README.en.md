@@ -101,7 +101,7 @@ Prebuilt native bundles are published on [GitHub Releases](https://github.com/lo
   scoop install lottshin/profile-isolator
 
   # Upgrade
-  scoop update lottshin/profile-isolator
+  scoop update; scoop update profile-isolator
   ```
 - **macOS (Homebrew, recommended)**: auto-detects Apple Silicon / Intel, verifies SHA-256, and clears macOS `com.apple.quarantine` via `postflight_steps` (community builds are not Apple-notarized):
   ```bash

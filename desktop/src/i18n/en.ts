@@ -341,7 +341,7 @@ export const en = {
     backupPassphrasePlaceholder: "At least 8 characters",
     backupPassphraseConfirmLabel: "Confirm passphrase",
     backupPassphraseConfirmPlaceholder: "Re-enter passphrase",
-    backupPassphraseTooShort: "Passphrase must be at least 8 characters.",
+    backupPassphraseTooShort: "Passphrase must be at least 8 non-whitespace characters.",
     backupPassphraseMismatch: "Passphrases do not match.",
     backupExportBtn: "Export backup",
     backupExportingBtn: "Exporting…",

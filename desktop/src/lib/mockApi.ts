@@ -1552,6 +1552,7 @@ export const mockBackend = {
     apiKey?: string | null;
     model?: string | null;
     profileName?: string | null;
+    authHeader?: "bearer" | "x-api-key" | null;
   }): Promise<ConnectionTestResult> {
     getEngineInfo(params.engine);
     const saved = params.profileName
@@ -1561,23 +1562,13 @@ export const mockBackend = {
 
     const rawKey = params.apiKey?.trim() ?? "";
     const resolvedKey = rawKey && !isMaskedKeyValue(rawKey) ? rawKey : savedCreds.apiKey.trim();
-    const rawBase = params.baseUrl?.trim() ?? "";
-    const resolvedBase = rawBase || savedCreds.baseUrl.trim();
+    const resolvedBase =
+      params.baseUrl !== undefined && params.baseUrl !== null
+        ? params.baseUrl.trim()
+        : savedCreds.baseUrl.trim();
     const endpoint = normalizeMockProbeEndpoint(params.engine, resolvedBase);
 
     await new Promise((resolve) => setTimeout(resolve, 140));
-
-    if (!resolvedKey) {
-      return {
-        ok: false,
-        statusCode: null,
-        latencyMs: 12,
-        endpoint,
-        message: "API key is missing",
-        modelCount: null,
-        modelFound: null,
-      };
-    }
 
     if (resolvedBase && !/^https?:\/\//i.test(resolvedBase)) {
       return {
@@ -1586,6 +1577,18 @@ export const mockBackend = {
         latencyMs: 4,
         endpoint,
         message: "Base URL must start with http:// or https://",
+        modelCount: null,
+        modelFound: null,
+      };
+    }
+
+    if (!resolvedKey) {
+      return {
+        ok: false,
+        statusCode: null,
+        latencyMs: 12,
+        endpoint,
+        message: "API key is missing",
         modelCount: null,
         modelFound: null,
       };
@@ -1625,7 +1628,7 @@ export const mockBackend = {
       currentOs === "macos"
         ? "brew update && brew upgrade --cask profile-isolator"
         : currentOs === "windows"
-          ? "scoop update profile-isolator"
+          ? "scoop update; scoop update profile-isolator"
           : null;
     return {
       currentVersion: "2.0.2",
@@ -1653,8 +1656,8 @@ export const mockBackend = {
     if (mode !== "redacted" && mode !== "encrypted") {
       throw new Error(`Unsupported backup mode: ${mode}`);
     }
-    if (mode === "encrypted" && (!passphrase || passphrase.length < 8)) {
-      throw new Error("Passphrase must be at least 8 characters.");
+    if (mode === "encrypted" && (!passphrase || Array.from(passphrase.trim()).length < 8)) {
+      throw new Error("Passphrase must be at least 8 non-whitespace characters.");
     }
 
     const profilesByEngine: Record<string, MockBackupProfileSnapshot[]> = {};

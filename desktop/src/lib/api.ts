@@ -401,6 +401,7 @@ export const api = {
     apiKey?: string | null;
     model?: string | null;
     profileName?: string | null;
+    authHeader?: "bearer" | "x-api-key" | null;
   }): Promise<ConnectionTestResult> => {
     const payload = {
       engine: params.engine,
@@ -408,6 +409,7 @@ export const api = {
       apiKey: params.apiKey ?? null,
       model: params.model ?? null,
       profileName: params.profileName ?? null,
+      authHeader: params.authHeader ?? null,
     };
     if (!isTauriRuntime()) return (await getMockBackend()).testConnection(payload);
     return invoke<ConnectionTestResult>("cmd_test_connection", payload);

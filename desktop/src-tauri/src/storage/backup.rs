@@ -7,7 +7,8 @@
 use crate::config::paths::{ensure_root_gitignore, join_rel_path, safe_name, PathResolver};
 use crate::engines::codex::sanitize_codex;
 use crate::engines::secrets::{
-    find_masked_secret_overwrite, mask_secret, write_secret_text, write_text,
+    find_masked_secret_overwrite, has_masked_secret_placeholder, has_real_secret, mask_secret,
+    write_secret_text, write_text,
 };
 use crate::engines::{engines, get_engine, is_secret_file};
 use crate::error::{AppError, AppResult};
@@ -559,7 +560,9 @@ fn write_backup_file(
     }
     if guard_masked && target.is_file() {
         if let Ok(existing) = fs::read_to_string(&target) {
-            if find_masked_secret_overwrite(&existing, content).is_some() {
+            if find_masked_secret_overwrite(&existing, content).is_some()
+                || (has_real_secret(&existing) && has_masked_secret_placeholder(content))
+            {
                 // Preserve existing real secret rather than replacing it with a masked placeholder
                 return Ok(());
             }
@@ -937,6 +940,47 @@ mod tests {
         assert_eq!(
             read_profile_file_with(&dst, "codex", "work", "auth").unwrap(),
             "{\n  \"OPENAI_API_KEY\": \"sk-live-secret-1234567890\"\n}\n"
+        );
+
+        // Even after rotating the local key to a completely different prefix and formatting,
+        // overwriting with the older redacted backup must still keep the new real key.
+        save_profile_file_with(
+            &dst,
+            "codex",
+            "work",
+            "auth",
+            "{\"OPENAI_API_KEY\":\"or-v1-rotated-9999999\"}\n",
+        )
+        .unwrap();
+        create_profile_with(&src, "gemini", "gem", false, false).unwrap();
+        save_profile_file_with(
+            &src,
+            "gemini",
+            "gem",
+            "auth",
+            "GEMINI_API_KEY=AIzaOldKey111111\n",
+        )
+        .unwrap();
+        let redacted_path_2 = tmp.path().join("redacted2.json").display().to_string();
+        export_backup_with(&src, &redacted_path_2, "redacted", None).unwrap();
+        create_profile_with(&dst, "gemini", "gem", false, false).unwrap();
+        save_profile_file_with(
+            &dst,
+            "gemini",
+            "gem",
+            "auth",
+            "GEMINI_API_KEY=GOOGNewRotated999999\n",
+        )
+        .unwrap();
+
+        import_backup_with(&dst, &redacted_path_2, None, "overwrite").unwrap();
+        assert_eq!(
+            read_profile_file_with(&dst, "codex", "work", "auth").unwrap(),
+            "{\"OPENAI_API_KEY\":\"or-v1-rotated-9999999\"}\n"
+        );
+        assert_eq!(
+            read_profile_file_with(&dst, "gemini", "gem", "auth").unwrap(),
+            "GEMINI_API_KEY=GOOGNewRotated999999\n"
         );
     }
 

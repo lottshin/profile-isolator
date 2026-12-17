@@ -122,7 +122,7 @@ export function SettingsView({
     const initial = globalSettings.terminal || "auto";
     setTerminalId(terminals.some((t) => t.id === initial) ? initial : "auto");
     setCustomCmd(globalSettings.customTerminalCmd || "");
-  }, [globalSettings, terminals]);
+  }, [globalSettings.terminal, globalSettings.customTerminalCmd, terminals]);
 
   const effectiveTerminalId = terminals.some((t) => t.id === terminalId) ? terminalId : "auto";
   const customCmdMissing = effectiveTerminalId === "custom" && !customCmd.trim();
@@ -130,7 +130,7 @@ export function SettingsView({
   const closeToTrayEnabled = globalSettings.closeToTray ?? false;
 
   const isEncrypted = backupMode === "encrypted";
-  const passphraseTooShort = isEncrypted && exportPassphrase.length < 8;
+  const passphraseTooShort = isEncrypted && Array.from(exportPassphrase.trim()).length < 8;
   const passphraseMismatch = isEncrypted && exportPassphrase !== exportConfirm;
   const showPassphraseShort =
     passphraseTooShort && (exportTouched || exportPassphrase.length > 0);

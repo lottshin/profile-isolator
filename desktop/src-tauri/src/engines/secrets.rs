@@ -1,6 +1,9 @@
 //! Secret masking and safe file writing (with Unix 0600 permissions for credential files).
 
-use super::dotenv::{find_dotenv_masked_overwrite, mask_dotenv_secrets};
+use super::dotenv::{
+    find_dotenv_masked_overwrite, has_masked_dotenv_secret, has_real_dotenv_secret,
+    is_masked_dotenv_value, mask_dotenv_secrets,
+};
 use crate::error::AppResult;
 use crate::platform::fs_link::write_file_atomic;
 use regex::Regex;
@@ -72,6 +75,42 @@ pub fn find_masked_secret_overwrite(existing: &str, incoming: &str) -> Option<St
     }
 
     None
+}
+
+fn any_regex_secret_matching(text: &str, pred: fn(&str) -> bool) -> bool {
+    for re in [&*RE_JSON_SECRETS, &*RE_TOML_SECRETS] {
+        for cap in re.captures_iter(text) {
+            let (Some(prefix), Some(tail)) = (cap.get(2), cap.get(3)) else {
+                continue;
+            };
+            let val = &text[prefix.start()..tail.start()];
+            if pred(val) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` if `text` contains any secret field set to a masked placeholder (`<4 chars>...`
+/// or `••••••••`), regardless of which 4-character prefix it carries.
+pub fn has_masked_secret_placeholder(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    any_regex_secret_matching(text, is_masked_dotenv_value) || has_masked_dotenv_secret(text)
+}
+
+/// Returns `true` if `text` contains any secret field holding a non-empty, unmasked value.
+pub fn has_real_secret(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let is_real = |val: &str| {
+        let trimmed = val.trim();
+        !trimmed.is_empty() && !is_masked_dotenv_value(trimmed)
+    };
+    any_regex_secret_matching(text, is_real) || has_real_dotenv_secret(text)
 }
 
 /// Atomically write UTF-8 text to a file, creating parent directories if needed.

@@ -370,6 +370,27 @@ pub fn find_dotenv_masked_overwrite(existing: &str, incoming: &str) -> Option<St
     None
 }
 
+/// Returns `true` when `val` matches the `<4 chars>...` (or bullet) masked placeholder shape.
+pub fn is_masked_dotenv_value(val: &str) -> bool {
+    let trimmed = val.trim();
+    (trimmed.ends_with("...") && trimmed.chars().count() == 7) || trimmed.contains("••••••••")
+}
+
+/// Returns `true` if `.env` content contains any secret key set to a masked placeholder.
+pub fn has_masked_dotenv_secret(text: &str) -> bool {
+    parse_dotenv(text)
+        .iter()
+        .any(|(k, v)| is_secret_env_key(k) && is_masked_dotenv_value(v))
+}
+
+/// Returns `true` if `.env` content contains any secret key set to a non-empty, unmasked value.
+pub fn has_real_dotenv_secret(text: &str) -> bool {
+    parse_dotenv(text).iter().any(|(k, v)| {
+        let trimmed = v.trim();
+        is_secret_env_key(k) && !trimmed.is_empty() && !is_masked_dotenv_value(trimmed)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

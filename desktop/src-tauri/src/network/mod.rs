@@ -34,6 +34,7 @@ const DEFAULT_GEMINI_URL: &str = "https://generativelanguage.googleapis.com";
 pub(crate) enum ProbeAuthStyle {
     Bearer,
     Anthropic,
+    AnthropicBearer,
     Gemini,
 }
 
@@ -203,6 +204,9 @@ pub(crate) fn resolve_probe_endpoint(
     if authority.is_empty() {
         return Err("URL is missing a hostname".into());
     }
+    if authority.contains('@') {
+        return Err("URL must not contain embedded credentials".into());
+    }
 
     let path = collapse_slashes(raw_path);
 
@@ -349,11 +353,11 @@ fn extract_saved_opencode_key(
     None
 }
 
-pub(crate) fn extract_saved_api_key(
+pub(crate) fn extract_saved_credential(
     engine: &EngineInfo,
     profile_dir: &Path,
     model_hint: Option<&str>,
-) -> Option<String> {
+) -> Option<(String, Option<ProbeAuthStyle>)> {
     let primary_path = join_rel_path(profile_dir, &engine.primary_file);
     let secondary_path = join_rel_path(profile_dir, &engine.secondary_file);
 
@@ -364,18 +368,22 @@ pub(crate) fn extract_saved_api_key(
             val.get("OPENAI_API_KEY")
                 .and_then(|v| v.as_str())
                 .and_then(non_empty_unmasked)
+                .map(|k| (k, None))
         }
         "claude" => {
             let raw = read_regular_text(&primary_path)?;
             let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
             let env = val.get("env")?;
-            env.get("ANTHROPIC_API_KEY")
+            // Match Claude Code precedence: ANTHROPIC_AUTH_TOKEN (Bearer) ahead of ANTHROPIC_API_KEY (x-api-key)
+            env.get("ANTHROPIC_AUTH_TOKEN")
                 .and_then(|v| v.as_str())
                 .and_then(non_empty_unmasked)
+                .map(|k| (k, Some(ProbeAuthStyle::AnthropicBearer)))
                 .or_else(|| {
-                    env.get("ANTHROPIC_AUTH_TOKEN")
+                    env.get("ANTHROPIC_API_KEY")
                         .and_then(|v| v.as_str())
                         .and_then(non_empty_unmasked)
+                        .map(|k| (k, Some(ProbeAuthStyle::Anthropic)))
                 })
         }
         "gemini" => {
@@ -387,11 +395,13 @@ pub(crate) fn extract_saved_api_key(
                     env.get("GOOGLE_API_KEY")
                         .and_then(|v| non_empty_unmasked(v))
                 })
+                .map(|k| (k, None))
         }
         "opencode" => {
             let primary = read_regular_text(&primary_path);
             let secondary = read_regular_text(&secondary_path);
             extract_saved_opencode_key(primary.as_deref(), secondary.as_deref(), model_hint)
+                .map(|k| (k, None))
         }
         "qwen" => {
             let raw = read_regular_text(&secondary_path)?;
@@ -403,9 +413,19 @@ pub(crate) fn extract_saved_api_key(
                         .and_then(|v| non_empty_unmasked(v))
                 })
                 .or_else(|| env.get("QWEN_API_KEY").and_then(|v| non_empty_unmasked(v)))
+                .map(|k| (k, None))
         }
         _ => None,
     }
+}
+
+#[cfg(test)]
+pub(crate) fn extract_saved_api_key(
+    engine: &EngineInfo,
+    profile_dir: &Path,
+    model_hint: Option<&str>,
+) -> Option<String> {
+    extract_saved_credential(engine, profile_dir, model_hint).map(|(k, _)| k)
 }
 
 fn parse_models_response(
@@ -492,6 +512,43 @@ fn sanitize_network_error(err: &reqwest::Error) -> String {
     }
 }
 
+fn same_origin_redirect_policy(max_hops: usize) -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= max_hops {
+            return attempt.error("too many redirects");
+        }
+        let Some(origin) = attempt.previous().first() else {
+            return attempt.stop();
+        };
+        let next = attempt.url();
+        let same_origin = origin.scheme().eq_ignore_ascii_case(next.scheme())
+            && origin.host_str() == next.host_str()
+            && origin.port_or_known_default() == next.port_or_known_default();
+        if same_origin {
+            attempt.follow()
+        } else {
+            // Never forward custom auth headers (x-api-key / x-goog-api-key) cross-origin or downgrade scheme
+            attempt.stop()
+        }
+    })
+}
+
+fn sanitize_endpoint_for_display(raw: &str) -> String {
+    let trimmed = strip_query_and_fragment(raw.trim());
+    if let Some(scheme_end) = trimmed.find("://") {
+        let prefix = &trimmed[..scheme_end + 3];
+        let rest = &trimmed[scheme_end + 3..];
+        let (authority, path) = match rest.find('/') {
+            Some(idx) => (&rest[..idx], &rest[idx..]),
+            None => (rest, ""),
+        };
+        let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+        format!("{prefix}{host}{path}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
 /// Probe an engine's API endpoint using either the provided draft credentials/URL or the saved
 /// profile files on disk (when `api_key` is omitted, empty, or a masked placeholder).
 pub fn test_connection(
@@ -500,6 +557,7 @@ pub fn test_connection(
     api_key: Option<&str>,
     model: Option<&str>,
     profile_name: Option<&str>,
+    auth_header: Option<&str>,
 ) -> AppResult<ConnectionTestResult> {
     test_connection_with(
         &PathResolver::system(),
@@ -508,6 +566,7 @@ pub fn test_connection(
         api_key,
         model,
         profile_name,
+        auth_header,
     )
 }
 
@@ -518,6 +577,7 @@ pub fn test_connection_with(
     api_key: Option<&str>,
     model: Option<&str>,
     profile_name: Option<&str>,
+    auth_header: Option<&str>,
 ) -> AppResult<ConnectionTestResult> {
     let engine = get_engine(engine_key)?;
 
@@ -529,29 +589,34 @@ pub fn test_connection_with(
 
     let model_trimmed = model.map(str::trim).filter(|s| !s.is_empty());
 
-    let effective_base_url: Option<String> = base_url
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            profile_dir.as_deref().and_then(|dir| {
-                let saved = summarize_profile(&engine, dir).0.base_url;
-                let trimmed = saved.trim();
-                if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(trimmed.to_string())
-                }
-            })
-        });
+    let effective_base_url: Option<String> = match base_url {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                // Explicitly cleared in draft -> fall back to engine default URL, not stale saved value
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        None => profile_dir.as_deref().and_then(|dir| {
+            let saved = summarize_profile(&engine, dir).0.base_url;
+            let trimmed = saved.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }),
+    };
 
-    let (endpoint, auth_style) =
+    let (endpoint, default_auth_style) =
         match resolve_probe_endpoint(&engine.key, effective_base_url.as_deref()) {
             Ok(pair) => pair,
             Err(msg) => {
                 let sanitized_endpoint = effective_base_url
                     .as_deref()
-                    .map(|u| strip_query_and_fragment(u.trim()).to_string())
+                    .map(sanitize_endpoint_for_display)
                     .unwrap_or_default();
                 return Ok(ConnectionTestResult {
                     ok: false,
@@ -565,11 +630,29 @@ pub fn test_connection_with(
             }
         };
 
-    let resolved_key = api_key.and_then(non_empty_unmasked).or_else(|| {
-        profile_dir
+    let (resolved_key, saved_style) = match api_key.and_then(non_empty_unmasked) {
+        Some(k) => (Some(k), None),
+        None => match profile_dir
             .as_deref()
-            .and_then(|dir| extract_saved_api_key(&engine, dir, model_trimmed))
-    });
+            .and_then(|dir| extract_saved_credential(&engine, dir, model_trimmed))
+        {
+            Some((k, style)) => (Some(k), style),
+            None => (None, None),
+        },
+    };
+
+    let auth_style = if engine.key == "claude" {
+        match auth_header
+            .map(|h| h.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("bearer") => ProbeAuthStyle::AnthropicBearer,
+            Some("x-api-key") => ProbeAuthStyle::Anthropic,
+            _ => saved_style.unwrap_or(default_auth_style),
+        }
+    } else {
+        default_auth_style
+    };
 
     let Some(key) = resolved_key else {
         return Ok(ConnectionTestResult {
@@ -586,6 +669,7 @@ pub fn test_connection_with(
     let client = reqwest::blocking::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(PROBE_TIMEOUT)
+        .redirect(same_origin_redirect_policy(3))
         .user_agent(user_agent())
         .build()
         .map_err(|e| AppError::Message(format!("Failed to initialize HTTP client: {e}")))?;
@@ -599,6 +683,9 @@ pub fn test_connection_with(
         }
         ProbeAuthStyle::Anthropic => req
             .header("x-api-key", &key)
+            .header("anthropic-version", ANTHROPIC_VERSION),
+        ProbeAuthStyle::AnthropicBearer => req
+            .header(reqwest::header::AUTHORIZATION, format!("Bearer {key}"))
             .header("anthropic-version", ANTHROPIC_VERSION),
         ProbeAuthStyle::Gemini => req.header("x-goog-api-key", &key),
     };
@@ -658,6 +745,16 @@ pub fn test_connection_with(
                     latency_ms,
                     endpoint,
                     message: "Rate limited (HTTP 429) — endpoint reachable & key accepted".into(),
+                    model_count: None,
+                    model_found: None,
+                })
+            } else if status.is_redirection() {
+                Ok(ConnectionTestResult {
+                    ok: false,
+                    status_code: Some(code),
+                    latency_ms,
+                    endpoint,
+                    message: format!("Cross-origin redirect blocked (HTTP {code})"),
                     model_count: None,
                     model_found: None,
                 })
@@ -725,7 +822,7 @@ pub fn compare_semver(current: &str, latest: &str) -> bool {
 pub(crate) fn upgrade_command_for_os(os: &str) -> Option<String> {
     match os {
         "macos" => Some("brew update && brew upgrade --cask profile-isolator".into()),
-        "windows" => Some("scoop update profile-isolator".into()),
+        "windows" => Some("scoop update; scoop update profile-isolator".into()),
         _ => None,
     }
 }
@@ -928,6 +1025,8 @@ mod tests {
             "http:///only-path",
             "https://example.com/v1 bad",
             "https://example.com/\nheader",
+            "https://user:secret@example.com/v1",
+            "http://token@127.0.0.1:8080/v1",
         ] {
             assert!(
                 resolve_probe_endpoint("codex", Some(bad)).is_err(),
@@ -1115,23 +1214,90 @@ mod tests {
 
         // Missing key returns ok: false without issuing a network call
         let missing =
-            test_connection_with(&resolver, "codex", None, Some("sk-p..."), None, None).unwrap();
+            test_connection_with(&resolver, "codex", None, Some("sk-p..."), None, None, None)
+                .unwrap();
         assert!(!missing.ok);
         assert_eq!(missing.message, "API key is missing");
         assert_eq!(missing.endpoint, "https://api.openai.com/v1/models");
 
-        // Invalid scheme returns ok: false with query stripped
+        // Invalid scheme returns ok: false with query and embedded credentials stripped
         let bad_url = test_connection_with(
             &resolver,
             "codex",
-            Some("ftp://evil.example/v1?secret=1"),
+            Some("ftp://user:pass@evil.example/v1?secret=1"),
             Some("sk-real"),
+            None,
             None,
             None,
         )
         .unwrap();
         assert!(!bad_url.ok);
         assert_eq!(bad_url.endpoint, "ftp://evil.example/v1");
+
+        // Embedded userinfo on https URL is rejected and never echoed in endpoint
+        let userinfo_url = test_connection_with(
+            &resolver,
+            "codex",
+            Some("https://alice:topsecret@api.example.com/v1?k=1"),
+            Some("sk-real"),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(!userinfo_url.ok);
+        assert_eq!(userinfo_url.endpoint, "https://api.example.com/v1");
+        assert!(!userinfo_url.message.contains("topsecret"));
+
+        // Explicit empty base_url in draft uses engine default instead of stale saved base_url
+        save_profile_file_with(
+            &resolver,
+            "claude",
+            "p",
+            "config",
+            r#"{"env":{"ANTHROPIC_BASE_URL":"https://stale.relay.example","ANTHROPIC_AUTH_TOKEN":"tok-claude-999","ANTHROPIC_API_KEY":"sk-ant-lower"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            extract_saved_credential(&claude, &resolver.profile_path(&claude, "p").unwrap(), None),
+            Some((
+                "tok-claude-999".into(),
+                Some(ProbeAuthStyle::AnthropicBearer)
+            ))
+        );
+        create_profile_with(&resolver, "claude", "emptykey", false, false).unwrap();
+        save_profile_file_with(
+            &resolver,
+            "claude",
+            "emptykey",
+            "config",
+            r#"{"env":{"ANTHROPIC_BASE_URL":"https://stale.relay.example"}}"#,
+        )
+        .unwrap();
+        let saved_base = test_connection_with(
+            &resolver,
+            "claude",
+            None,
+            None,
+            None,
+            Some("emptykey"),
+            None,
+        )
+        .unwrap();
+        assert!(!saved_base.ok);
+        assert_eq!(saved_base.endpoint, "https://stale.relay.example/v1/models");
+        let cleared_base = test_connection_with(
+            &resolver,
+            "claude",
+            Some(""),
+            None,
+            None,
+            Some("emptykey"),
+            None,
+        )
+        .unwrap();
+        assert!(!cleared_base.ok);
+        assert_eq!(cleared_base.endpoint, "https://api.anthropic.com/v1/models");
     }
 
     #[test]
@@ -1142,7 +1308,7 @@ mod tests {
         );
         assert_eq!(
             upgrade_command_for_os("windows").as_deref(),
-            Some("scoop update profile-isolator")
+            Some("scoop update; scoop update profile-isolator")
         );
         assert_eq!(upgrade_command_for_os("linux"), None);
     }
@@ -1191,6 +1357,7 @@ mod tests {
             Some("sk-s..."),
             Some("gpt-5.4"),
             Some("work"),
+            None,
         )
         .unwrap();
         let req = h.join().unwrap().to_ascii_lowercase();
@@ -1210,6 +1377,7 @@ mod tests {
             Some("AIzaSecretHeader"),
             Some("gemini-2.5-pro"),
             None,
+            None,
         )
         .unwrap();
         let req = h.join().unwrap();
@@ -1223,13 +1391,14 @@ mod tests {
             .to_ascii_lowercase()
             .contains("x-goog-api-key: aizasecretheader"));
 
-        // 3. Claude sends x-api-key + anthropic-version and handles 401
+        // 3. Claude sends x-api-key + anthropic-version by default and handles 401
         let (base, h) = serve_once("401 Unauthorized", r#"{"error":"bad key"}"#);
         let r = test_connection_with(
             &resolver,
             "claude",
             Some(&format!("{base}/v1/messages")),
             Some("sk-ant-bad"),
+            None,
             None,
             None,
         )
@@ -1242,10 +1411,63 @@ mod tests {
         assert!(req.contains("x-api-key: sk-ant-bad"));
         assert!(req.contains("anthropic-version: 2023-06-01"));
 
+        // 3b. Claude with saved ANTHROPIC_AUTH_TOKEN sends Authorization: Bearer ahead of ANTHROPIC_API_KEY
+        create_profile_with(&resolver, "claude", "relay", false, false).unwrap();
+        save_profile_file_with(
+            &resolver,
+            "claude",
+            "relay",
+            "config",
+            r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"tok-relay-bearer","ANTHROPIC_API_KEY":"sk-ant-ignored"}}"#,
+        )
+        .unwrap();
+        let (base, h) = serve_once("200 OK", r#"{"data":[{"id":"claude-sonnet-4-6"}]}"#);
+        let r = test_connection_with(
+            &resolver,
+            "claude",
+            Some(&base),
+            None,
+            Some("claude-sonnet-4-6"),
+            Some("relay"),
+            None,
+        )
+        .unwrap();
+        let req = h.join().unwrap().to_ascii_lowercase();
+        assert!(r.ok);
+        assert!(req.contains("authorization: bearer tok-relay-bearer"));
+        assert!(req.contains("anthropic-version: 2023-06-01"));
+        assert!(!req.contains("x-api-key:"));
+
+        // 3c. Claude draft with explicit auth_header = "bearer" sends Authorization: Bearer
+        let (base, h) = serve_once("200 OK", r#"{"data":[]}"#);
+        let r = test_connection_with(
+            &resolver,
+            "claude",
+            Some(&base),
+            Some("tok-draft-bearer"),
+            None,
+            None,
+            Some("bearer"),
+        )
+        .unwrap();
+        let req = h.join().unwrap().to_ascii_lowercase();
+        assert!(r.ok);
+        assert!(req.contains("authorization: bearer tok-draft-bearer"));
+        assert!(req.contains("anthropic-version: 2023-06-01"));
+        assert!(!req.contains("x-api-key:"));
+
         // 4. 429 treated as ok: true (reachable & key accepted)
         let (base, h) = serve_once("429 Too Many Requests", "{}");
-        let r = test_connection_with(&resolver, "qwen", Some(&base), Some("sk-qwen"), None, None)
-            .unwrap();
+        let r = test_connection_with(
+            &resolver,
+            "qwen",
+            Some(&base),
+            Some("sk-qwen"),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         let _ = h.join().unwrap();
         assert!(r.ok);
         assert_eq!(r.status_code, Some(429));
@@ -1253,11 +1475,94 @@ mod tests {
 
         // 5. 404 treated as ok: false
         let (base, h) = serve_once("404 Not Found", "{}");
-        let r = test_connection_with(&resolver, "codex", Some(&base), Some("sk-qwen"), None, None)
-            .unwrap();
+        let r = test_connection_with(
+            &resolver,
+            "codex",
+            Some(&base),
+            Some("sk-qwen"),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         let _ = h.join().unwrap();
         assert!(!r.ok);
         assert_eq!(r.status_code, Some(404));
         assert_eq!(r.message, "Endpoint not found (HTTP 404)");
+
+        // 6. Cross-origin 307 redirect must NOT be followed (prevents leaking x-api-key / x-goog-api-key)
+        let target_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target_addr = target_listener.local_addr().unwrap();
+        target_listener.set_nonblocking(true).unwrap();
+
+        let redirect_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let redirect_addr = redirect_listener.local_addr().unwrap();
+        let redir_handle = std::thread::spawn(move || {
+            let (mut stream, _) = redirect_listener.accept().unwrap();
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let resp = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{target_addr}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let r = test_connection_with(
+            &resolver,
+            "gemini",
+            Some(&format!("http://{redirect_addr}")),
+            Some("AIzaNeverLeakCrossOrigin"),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        redir_handle.join().unwrap();
+        assert!(!r.ok);
+        assert_eq!(r.status_code, Some(307));
+        assert!(r.message.contains("redirect"));
+        assert!(
+            target_listener.accept().is_err(),
+            "cross-origin redirect target must never receive a request"
+        );
+
+        // 7. Same-origin 308 redirect (e.g. trailing slash) still succeeds
+        let same_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let same_addr = same_listener.local_addr().unwrap();
+        let same_handle = std::thread::spawn(move || {
+            for idx in 0..2 {
+                let (mut stream, _) = same_listener.accept().unwrap();
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let resp = if idx == 0 {
+                    format!(
+                        "HTTP/1.1 308 Permanent Redirect\r\nLocation: http://{same_addr}/v1/models/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                } else {
+                    let body = r#"{"data":[{"id":"gpt-5.4"}]}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        let r = test_connection_with(
+            &resolver,
+            "codex",
+            Some(&format!("http://{same_addr}/v1")),
+            Some("sk-same-origin"),
+            Some("gpt-5.4"),
+            None,
+            None,
+        )
+        .unwrap();
+        same_handle.join().unwrap();
+        assert!(r.ok);
+        assert_eq!(r.status_code, Some(200));
+        assert_eq!(r.model_found, Some(true));
     }
 }

@@ -86,6 +86,15 @@ pub fn build_tray_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     Ok(menu)
 }
 
+/// Restore, unminimize, and focus the main application window if present.
+pub fn show_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
 /// Initialize the native tray icon and attach menu actions.
 ///
 /// On headless Linux systems without an AppIndicator daemon, tray creation failure is logged
@@ -104,13 +113,7 @@ pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
         .menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            ID_SHOW => {
-                if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.unminimize();
-                    let _ = win.show();
-                    let _ = win.set_focus();
-                }
-            }
+            ID_SHOW => show_main_window(app),
             ID_QUIT => {
                 app.exit(0);
             }

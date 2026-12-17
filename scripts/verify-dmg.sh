@@ -59,6 +59,19 @@ if [ -z "$ICON_NAME" ]; then
 fi
 echo "OK: Info.plist CFBundleIconName=${ICON_NAME}"
 
+ICON_FILE="$(plutil -extract CFBundleIconFile raw "$INFO_PLIST" 2>/dev/null || true)"
+if [ -z "$ICON_FILE" ]; then
+  echo "ERROR: Expected CFBundleIconFile missing in $INFO_PLIST (macOS 11-15 fallback)" >&2
+  exit 1
+fi
+ICON_FILE_BASE="${ICON_FILE%.icns}"
+ICNS_PATH="$APP_DIR/Contents/Resources/${ICON_FILE_BASE}.icns"
+if [ ! -f "$ICNS_PATH" ] || [ ! -s "$ICNS_PATH" ]; then
+  echo "ERROR: Expected fallback icon missing or empty: $ICNS_PATH (CFBundleIconFile=${ICON_FILE})" >&2
+  exit 1
+fi
+echo "OK: Info.plist CFBundleIconFile=${ICON_FILE} ($(wc -c < "$ICNS_PATH" | tr -d ' ') bytes)"
+
 APPLICATIONS_LINK="$MNT/Applications"
 if [ ! -L "$APPLICATIONS_LINK" ]; then
   echo "ERROR: Expected /Applications symlink missing: $APPLICATIONS_LINK" >&2

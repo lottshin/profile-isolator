@@ -121,6 +121,7 @@ describe("v2.1 connection test", () => {
       apiKey: null,
       model: "gpt-5.4",
       profileName: "OpenAI Primary",
+      authHeader: null,
     });
 
     const dirtyKey = buildConnectionTestParams({
@@ -133,6 +134,20 @@ describe("v2.1 connection test", () => {
     });
     expect(dirtyKey.apiKey).toBe("sk-draft-new");
     expect(dirtyKey.profileName).toBeNull();
+    expect(dirtyKey.authHeader).toBeNull();
+
+    // Explicitly clearing the key or baseUrl in draft must NOT silently fall back to saved values
+    const clearedDraft = buildConnectionTestParams({
+      engineKey: "codex",
+      profileName: "OpenAI Primary",
+      configDraft: 'model = "gpt-5.4"\n',
+      authDraft: '{"OPENAI_API_KEY": ""}',
+      configDirty: true,
+      authDirty: true,
+    });
+    expect(clearedDraft.apiKey).toBe("");
+    expect(clearedDraft.profileName).toBeNull();
+    expect(clearedDraft.baseUrl).toBe("");
 
     const maskedDraft = buildConnectionTestParams({
       engineKey: "gemini",
@@ -165,7 +180,25 @@ describe("v2.1 connection test", () => {
       apiKey: "sk-ant-legacy",
       model: "claude-sonnet-4-5",
       profileName: null,
+      authHeader: "x-api-key",
     });
+
+    const claudeBearer = buildConnectionTestParams({
+      engineKey: "claude",
+      profileName: "OpenRouter Claude",
+      configDraft: JSON.stringify({
+        env: {
+          ANTHROPIC_BASE_URL: "https://openrouter.ai/api",
+          ANTHROPIC_AUTH_TOKEN: "sk-or-bearer",
+          ANTHROPIC_API_KEY: "sk-ant-lower-priority",
+        },
+      }),
+      authDraft: "{}",
+      configDirty: true,
+      authDirty: false,
+    });
+    expect(claudeBearer.apiKey).toBe("sk-or-bearer");
+    expect(claudeBearer.authHeader).toBe("bearer");
 
     const qwen = buildConnectionTestParams({
       engineKey: "qwen",
@@ -192,7 +225,7 @@ describe("v2.1 update check", () => {
 
       await api.setMockOs("windows");
       const win = await api.checkUpdate();
-      expect(win.upgradeCommand).toBe("scoop update profile-isolator");
+      expect(win.upgradeCommand).toBe("scoop update; scoop update profile-isolator");
 
       await api.setMockOs("linux");
       const lin = await api.checkUpdate();
@@ -209,6 +242,7 @@ describe("v2.1 backup & migration mock round-trip", () => {
     expect(savePath).toBe("~/Downloads/test-enc.json");
 
     await expect(api.exportBackup(savePath!, "encrypted", "short")).rejects.toThrow();
+    await expect(api.exportBackup(savePath!, "encrypted", "        ")).rejects.toThrow();
 
     const exported = await api.exportBackup(savePath!, "encrypted", "correct-horse-99");
     expect(exported.mode).toBe("encrypted");

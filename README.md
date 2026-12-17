@@ -101,7 +101,7 @@
   scoop install lottshin/profile-isolator
 
   # 升级
-  scoop update lottshin/profile-isolator
+  scoop update; scoop update profile-isolator
   ```
 - **macOS（推荐 Homebrew）**：自动识别 Apple Silicon / Intel、校验 SHA-256；因开源构建未经过 Apple Developer 公证，安装后会通过 `postflight_steps` 自动移除 `com.apple.quarantine` 属性：
   ```bash
