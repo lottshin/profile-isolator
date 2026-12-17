@@ -2,7 +2,7 @@ import type { Dictionary } from "./en";
 
 export const zh: Dictionary = {
   appName: "Profile Isolator",
-  appVersionBadge: "v2.0",
+  appVersionBadge: "v2.1",
 
   common: {
     save: "保存",

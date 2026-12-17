@@ -1,6 +1,6 @@
 export const en = {
   appName: "Profile Isolator",
-  appVersionBadge: "v2.0",
+  appVersionBadge: "v2.1",
 
   common: {
     save: "Save",
