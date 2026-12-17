@@ -35,6 +35,15 @@ if [ ! -d "$APP_DIR" ]; then
   exit 1
 fi
 
+if [ ! -f "$APP_DIR/Contents/_CodeSignature/CodeResources" ]; then
+  echo "ERROR: Expected sealed bundle signature missing: $APP_DIR/Contents/_CodeSignature/CodeResources" >&2
+  exit 1
+fi
+
+echo "=== Verifying .app code signature ==="
+codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+codesign -dv "$APP_DIR" 2>&1 || true
+
 APPLICATIONS_LINK="$MNT/Applications"
 if [ ! -L "$APPLICATIONS_LINK" ]; then
   echo "ERROR: Expected /Applications symlink missing: $APPLICATIONS_LINK" >&2

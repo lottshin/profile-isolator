@@ -101,7 +101,7 @@ Prebuilt native bundles are published on [GitHub Releases](https://github.com/lo
   # Upgrade
   brew upgrade --cask profile-isolator
   ```
-- **macOS (manual `.dmg`)**: if you download the `.dmg` directly and drag the app to `/Applications`, clear the quarantine attribute before first launch:
+- **macOS (manual `.dmg`)**: bundles are ad-hoc signed but not Apple-notarized. After dragging to `/Applications`, allow it in **System Settings → Privacy & Security → Open Anyway**, or run:
   ```bash
   xattr -cr "/Applications/Profile Isolator.app"
   ```
