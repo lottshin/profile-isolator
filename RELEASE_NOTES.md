@@ -1,4 +1,22 @@
-# Profile Isolator v2.1.0
+# Profile Isolator v2.2.0
+
+Searchable model picker, per-profile notes & custom environment variables, batch connection testing, the standalone `pi` CLI companion, per-profile global instructions & MCP server management, and Node 24 CI/open-source polish.
+
+## Highlights
+
+- **Searchable model combobox**: reuses `/models` probe responses (deduplicated, capped at 1,000, preserving full-list `model_count` and `model_found`) across all 5 CLI forms (`Codex`, `Claude Code` + Opus/Sonnet/Haiku overrides, `Gemini CLI`, `OpenCode` with automatic `provider/` prefixing, and `Qwen Code`), while keeping free-form custom model input and inline model refresh.
+- **Per-profile notes & custom `extraEnv`**: stores a short note (≤ 120 Unicode scalar values) and custom environment variables (≤ 100 entries) inside `.profile-meta.json` (`0600` on Unix, mutex-guarded alongside `sessionPolicy`). Displays truncated notes and `+{n} env` badges on profile cards (searchable, never exposing values in `ProfileSummary`), blocks 33 reserved isolation/hijack keys plus `LD_`/`DYLD_` and C0/C1 control characters identically in Rust and TypeScript, injects `extraEnv` after scrubbing in launches and copied shell commands, masks sensitive entries in interactive banners, supports redacted & encrypted backups (backward-compatible with `v2.1`, restoring real local values on overwrite), and respects profile/draft proxy overrides (`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY`) during connection tests.
+- **Batch connection test**: adds a `Test all` / `Stop` action in `WorkspaceBar` with bounded concurrency (3), cancellation on click or engine-tab switch, automatic pruning on delete/rename/save/import, a clearable summary chip, and progressive per-card status pills.
+- **CLI companion (`pi`)**: ships a separate console-subsystem binary (`pi` / `pi.exe`) supporting `ls`, `env` (`posix` / `pwsh` / `cmd`), `run`, `test`, `doctor`, `--help`, and `--version` with no detached stdout on Windows and no GUI/GTK/Dock initialization on macOS/Linux. Automatically bundled across `.dmg` (`Contents/MacOS/pi`, linked via Homebrew `binary`), Windows NSIS (`$INSTDIR\pi.exe`) and portable zip (linked via Scoop `bin`), Linux `.deb` (`/usr/bin/pi`), and `.AppImage`, with a copyable `CLI Companion (pi)` install/usage card in Settings.
+- **Global instructions & MCP management**:
+  - Toggle each profile's global instruction file (`AGENTS.md`, `CLAUDE.md`, `.gemini/GEMINI.md`, `AGENTS.md`, `QWEN.md`) between `Isolated` and `Shared` (symlink on Unix, hardlink/symlink on Windows), backing up conflicting non-empty local edits to `.local.bak`, rolling back cleanly on link failure, and never touching the default target on unlink.
+  - List, sync/import (from default CLI home or another profile), toggle (`Codex` & `OpenCode`), and remove MCP servers structurally without ever symlinking main config files or exposing API keys, args, headers, or URL credentials (`config.toml` `[mcp_servers]` with comment preservation, Claude `~/.claude.json` ↔ `$CLAUDE_CONFIG_DIR/.claude.json` `mcpServers`, Gemini `.gemini/settings.json` `mcpServers`, OpenCode `opencode.json`/`opencode.jsonc` `mcp`, Qwen `settings.json` `mcpServers`).
+- **Security & cross-OS hardening (3-agent independent cross-verification)**: eliminates Windows `cmd.exe` `%VAR%` banner expansion and overlapping-`unset` wipe of `extraEnv`; doubles all 5 PowerShell single-quote delimiters (`'`, `U+2018`–`U+201B`); escapes `;` in Windows Terminal (`wt.exe`) args and uses UTF-16LE Base64 `-EncodedCommand`; rejects unsafe `%`/`!`/`"` in `cmd.exe` export output; invokes `.cmd`/`.bat` shims directly in `pi run` (CVE-2024-24576 protection and spaced-path safety); quotes `sudo ln -sf` hints with `posix_quote`; preserves `0600` permissions on MCP-bearing config files; and guards async asset/MCP mutations and dirty primary configs in the Inspector Drawer.
+- **CI & open-source polish**: adds `paths-ignore` for docs/templates/`LICENSE` in `ci.yml`, upgrades GitHub Actions to Node 24 (`checkout@v7`, `setup-node@v7`, `upload-artifact@v7`, `download-artifact@v8`), pre-signs macOS `pi` before `tauri bundle` for `x86_64` `codesign` compliance, fixes `brew update && brew upgrade --cask profile-isolator` in release notes, updates `docs/RELEASING.md` & `packaging/README-PORTABLE.txt`, and adds GitHub Issue Forms and a PR template.
+
+---
+
+## Profile Isolator v2.1.0
 
 One-click connection testing, system tray quick-launch, lightweight update checks, encrypted/redacted config backups, Windows Scoop distribution, and a native macOS 26 layered app icon.
 

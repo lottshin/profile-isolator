@@ -2036,10 +2036,10 @@ export const mockBackend = {
           ? "scoop update; scoop update profile-isolator"
           : null;
     return {
-      currentVersion: "2.1.0",
-      latestVersion: "2.2.0",
+      currentVersion: "2.2.0",
+      latestVersion: "2.3.0",
       hasUpdate: true,
-      releaseUrl: "https://github.com/lottshin/profile-isolator/releases/tag/v2.2.0",
+      releaseUrl: "https://github.com/lottshin/profile-isolator/releases/tag/v2.3.0",
       publishedAt: "2026-12-16T00:00:00Z",
       upgradeCommand,
     };
@@ -2104,7 +2104,7 @@ export const mockBackend = {
       mode,
       passphrase: mode === "encrypted" ? passphrase ?? null : null,
       exportedAt: new Date().toISOString(),
-      appVersion: "2.1.0",
+      appVersion: "2.2.0",
       profileCount,
       profilesByEngine,
     };
@@ -2441,7 +2441,7 @@ export const mockBackend = {
     const p = getPlatform();
     return {
       name: "Profile Isolator",
-      version: "2.1.0",
+      version: "2.2.0",
       description:
         "Isolated profiles for Codex, Claude Code, Gemini CLI, OpenCode, and Qwen Code.",
       repo: "https://github.com/lottshin/profile-isolator",

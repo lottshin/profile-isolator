@@ -41,11 +41,11 @@ scoop update; scoop update profile-isolator
 
 CI 与 Release 的构建与校验流程：
 
-1. 在 `desktop/` 下直接运行 `npm run tauri build`（Linux / Windows 无需 `--config`；macOS 仅通过内联 `--config` 追加 `icons/Assets.car`，且保持 `aarch64-apple-darwin` 与 `x86_64-apple-darwin` 分别构建，不使用 `universal-apple-darwin`）。Windows 手动触发 `with_installer=false` 走 `--no-bundle` 时同样会编译产出 `pi.exe`。
-2. 在 `tauri build` 完成后立即校验实际产物：
+1. 在 `desktop/` 下执行构建：Linux / Windows 直接运行 `npm run tauri build`（无需 `--config`；Windows 手动触发 `with_installer=false` 走 `--no-bundle` 时同样会编译产出 `pi.exe`）；macOS 保持 `aarch64-apple-darwin` 与 `x86_64-apple-darwin` 分别构建（不使用 `universal-apple-darwin`），先运行 `npm run tauri build -- --target "${TARGET}" --no-bundle` 并通过内联 `--config` 追加 `icons/Assets.car`，再对 `pi` 执行 `codesign --force --sign -` 预签名（`arm64` 下 `ld64` 会自动附加 linker ad-hoc 签名，而 `x86_64` 不会，Tauri 会先签主程序再签次级 `[[bin]]`），最后在重试循环中仅运行 `npm run tauri bundle -- --bundles dmg`。
+2. 在构建完成后立即校验实际产物：
    - Linux：`./src-tauri/target/release/pi --version`。
    - Windows：`.\src-tauri\target\release\pi.exe --version`（并校验 `$LASTEXITCODE`）。
-   - macOS：校验 `src-tauri/target/<target>/release/pi` 可执行，随后在 `scripts/verify-dmg.sh` 中对 DMG 内的 `Contents/MacOS/pi` 进行完整校验。
+   - macOS：校验 `src-tauri/target/<target>/release/pi` 可执行并预签名，随后在 `scripts/verify-dmg.sh` 中对 DMG 内的 `Contents/MacOS/pi` 进行完整校验。
 
 各平台校验与分发位置：
 
@@ -174,9 +174,11 @@ bash ../scripts/build-macos-icon.sh
 TARGET=aarch64-apple-darwin # 或 x86_64-apple-darwin
 rustup target add "${TARGET}"
 
-npm run tauri build -- --target "${TARGET}" --bundles dmg \
-  --config '{"bundle":{"icon":["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico","icons/Assets.car"]}}'
+ICON_CONFIG='{"bundle":{"icon":["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico","icons/Assets.car"]}}'
+npm run tauri build -- --target "${TARGET}" --no-bundle --config "${ICON_CONFIG}"
 test -x "src-tauri/target/${TARGET}/release/pi"
+codesign --force --sign - "src-tauri/target/${TARGET}/release/pi"
+npm run tauri bundle -- --target "${TARGET}" --bundles dmg --config "${ICON_CONFIG}"
 bash ../scripts/verify-dmg.sh src-tauri/target/"${TARGET}"/release/bundle/dmg/*.dmg
 ```
 
