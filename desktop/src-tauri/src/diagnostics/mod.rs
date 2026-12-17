@@ -419,7 +419,8 @@ pub fn doctor_report_with(
                     lines.push(format!("[ok] model = {}", s.model));
                 }
                 if !s.base_url.is_empty() {
-                    lines.push(format!("[ok] base_url = {}", s.base_url));
+                    let safe_url = crate::engines::secrets::sanitize_url_for_display(&s.base_url);
+                    lines.push(format!("[ok] base_url = {safe_url}"));
                 }
             }
         }

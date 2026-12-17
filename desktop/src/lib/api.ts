@@ -6,6 +6,7 @@ import type {
   BackupInspectResult,
   BackupMode,
   CacheReport,
+  CliInstallInfo,
   CliStatus,
   ConnectionTestResult,
   EngineInfo,
@@ -15,11 +16,15 @@ import type {
   IsolationAudit,
   IsolatorSettings,
   LaunchResult,
+  McpSyncResult,
   PlatformInfo,
   PlatformOs,
+  ProfileAssetsStatus,
+  ProfileMeta,
   ProfileSummary,
   SessionPolicy,
   TerminalInfo,
+  TestConnectionParams,
   UpdateInfo,
 } from "../types/api";
 import { detectFallbackPlatform } from "./platform";
@@ -395,14 +400,7 @@ export const api = {
       ? invoke<Record<string, unknown>>("cmd_set_profiles_base", { base, leaveJunctionAtOld })
       : (await getMockBackend()).setProfilesBase(base, leaveJunctionAtOld),
 
-  testConnection: async (params: {
-    engine: string;
-    baseUrl?: string | null;
-    apiKey?: string | null;
-    model?: string | null;
-    profileName?: string | null;
-    authHeader?: "bearer" | "x-api-key" | null;
-  }): Promise<ConnectionTestResult> => {
+  testConnection: async (params: TestConnectionParams): Promise<ConnectionTestResult> => {
     const payload = {
       engine: params.engine,
       baseUrl: params.baseUrl ?? null,
@@ -410,6 +408,7 @@ export const api = {
       model: params.model ?? null,
       profileName: params.profileName ?? null,
       authHeader: params.authHeader ?? null,
+      proxyEnv: params.proxyEnv ?? null,
     };
     if (!isTauriRuntime()) return (await getMockBackend()).testConnection(payload);
     return invoke<ConnectionTestResult>("cmd_test_connection", payload);
@@ -483,6 +482,87 @@ export const api = {
     if (!isTauriRuntime()) return;
     await invoke<void>("cmd_refresh_tray");
   },
+
+  getProfileMeta: async (engine: string, name: string): Promise<ProfileMeta> =>
+    isTauriRuntime()
+      ? invoke<ProfileMeta>("cmd_get_profile_meta", { engine, name })
+      : (await getMockBackend()).getProfileMeta(engine, name),
+
+  setProfileMeta: async (
+    engine: string,
+    name: string,
+    note: string,
+    extraEnv: Record<string, string>
+  ): Promise<ProfileSummary> =>
+    isTauriRuntime()
+      ? invoke<ProfileSummary>("cmd_set_profile_meta", { engine, name, note, extraEnv })
+      : (await getMockBackend()).setProfileMeta(engine, name, note, extraEnv),
+
+  getProfileAssets: async (engine: string, name: string): Promise<ProfileAssetsStatus> =>
+    isTauriRuntime()
+      ? invoke<ProfileAssetsStatus>("cmd_get_profile_assets", { engine, name })
+      : (await getMockBackend()).getProfileAssets(engine, name),
+
+  setInstructionShared: async (
+    engine: string,
+    name: string,
+    shared: boolean
+  ): Promise<ProfileAssetsStatus> =>
+    isTauriRuntime()
+      ? invoke<ProfileAssetsStatus>("cmd_set_instruction_shared", { engine, name, shared })
+      : (await getMockBackend()).setInstructionShared(engine, name, shared),
+
+  syncMcpServers: async (
+    engine: string,
+    name: string,
+    sourceKind: "default" | "profile",
+    sourceProfile?: string | null,
+    serverNames?: string[] | null
+  ): Promise<McpSyncResult> =>
+    isTauriRuntime()
+      ? invoke<McpSyncResult>("cmd_sync_mcp_servers", {
+          engine,
+          name,
+          sourceKind,
+          sourceProfile: sourceProfile ?? null,
+          serverNames: serverNames ?? null,
+        })
+      : (await getMockBackend()).syncMcpServers(
+          engine,
+          name,
+          sourceKind,
+          sourceProfile ?? null,
+          serverNames ?? null
+        ),
+
+  toggleMcpServer: async (
+    engine: string,
+    name: string,
+    serverName: string,
+    enabled: boolean
+  ): Promise<ProfileAssetsStatus> =>
+    isTauriRuntime()
+      ? invoke<ProfileAssetsStatus>("cmd_toggle_mcp_server", {
+          engine,
+          name,
+          serverName,
+          enabled,
+        })
+      : (await getMockBackend()).toggleMcpServer(engine, name, serverName, enabled),
+
+  removeMcpServer: async (
+    engine: string,
+    name: string,
+    serverName: string
+  ): Promise<ProfileAssetsStatus> =>
+    isTauriRuntime()
+      ? invoke<ProfileAssetsStatus>("cmd_remove_mcp_server", { engine, name, serverName })
+      : (await getMockBackend()).removeMcpServer(engine, name, serverName),
+
+  cliInstallInfo: async (): Promise<CliInstallInfo> =>
+    isTauriRuntime()
+      ? invoke<CliInstallInfo>("cmd_cli_install_info", {})
+      : (await getMockBackend()).cliInstallInfo(),
 
   appAbout: async (): Promise<AppAbout> =>
     isTauriRuntime()

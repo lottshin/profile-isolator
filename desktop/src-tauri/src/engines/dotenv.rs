@@ -236,15 +236,26 @@ fn validate_env_value_quotes(val: &str) -> Option<&'static str> {
 
 /// Returns `true` if an environment variable name holds a secret (API key, token, secret, password, etc.).
 pub fn is_secret_env_key(key: &str) -> bool {
-    let upper = key.to_ascii_uppercase();
-    upper.contains("API_KEY")
-        || upper.contains("AUTH_TOKEN")
-        || upper.contains("ACCESS_KEY")
-        || upper.contains("SECRET")
-        || upper.contains("TOKEN")
-        || upper.contains("PASSWORD")
-        || upper.contains("PRIVATE_KEY")
-        || upper.contains("CREDENTIAL")
+    const SUBSTRINGS: &[&str] = &[
+        "API_KEY",
+        "APIKEY",
+        "AUTH_TOKEN",
+        "ACCESS_KEY",
+        "SECRET",
+        "TOKEN",
+        "PASSWORD",
+        "PASSWD",
+        "PASSPHRASE",
+        "PRIVATE_KEY",
+        "CREDENTIAL",
+        "AUTHORIZATION",
+        "COOKIE",
+        "BEARER",
+    ];
+    let u = key.trim().to_ascii_uppercase();
+    SUBSTRINGS.iter().any(|sub| u.contains(sub))
+        || u.split('_')
+            .any(|seg| matches!(seg, "KEY" | "AUTH" | "PASS" | "JWT" | "PRIVATE"))
 }
 
 /// Mask secret `.env` assignment values while preserving line structure, quotes, and comments.
@@ -373,7 +384,7 @@ pub fn find_dotenv_masked_overwrite(existing: &str, incoming: &str) -> Option<St
 /// Returns `true` when `val` matches the `<4 chars>...` (or bullet) masked placeholder shape.
 pub fn is_masked_dotenv_value(val: &str) -> bool {
     let trimmed = val.trim();
-    (trimmed.ends_with("...") && trimmed.chars().count() == 7) || trimmed.contains("••••••••")
+    (trimmed.ends_with("...") && trimmed.chars().count() == 7) || trimmed == "••••••••"
 }
 
 /// Returns `true` if `.env` content contains any secret key set to a masked placeholder.
@@ -661,5 +672,46 @@ EMPTY_VAR=
             merged_qwen,
             "DASHSCOPE_API_KEY=\nOPENAI_BASE_URL=https://new.qwen.dev/v1\nOPENAI_API_KEY=sk-qwen-real-888\n"
         );
+    }
+
+    #[test]
+    fn secret_env_key_and_masked_value_edge_cases() {
+        for secret in [
+            "OPENAI_API_KEY",
+            "OPENAI_API_KEY_2",
+            "MY_APIKEY",
+            "AUTHORIZATION",
+            "SESSION_COOKIE",
+            "BEARER_HEADER",
+            "DB_PASSWD",
+            "SSH_PASSPHRASE",
+            "DB_PASS",
+            "SERVICE_JWT",
+            "GITHUB_AUTH",
+            "SIGNING_KEY",
+            "PRIVATE_CERT",
+            "  my_token  ",
+        ] {
+            assert!(is_secret_env_key(secret), "expected secret: {secret}");
+        }
+        for safe in [
+            "AUTHOR",
+            "MONKEY_PATCH",
+            "HOTKEY",
+            "KEYBOARD_ID",
+            "BYPASS_CACHE",
+            "NO_PROXY",
+            "HTTPS_PROXY",
+            "STATUS_TEXT",
+        ] {
+            assert!(!is_secret_env_key(safe), "expected non-secret: {safe}");
+        }
+
+        assert!(is_masked_dotenv_value("••••••••"));
+        assert!(is_masked_dotenv_value("  ••••••••  "));
+        assert!(is_masked_dotenv_value("sk-1..."));
+        assert!(!is_masked_dotenv_value("••••••••sk-real"));
+        assert!(!is_masked_dotenv_value("sk-real••••••••"));
+        assert!(!is_masked_dotenv_value("sk-12..."));
     }
 }

@@ -44,6 +44,25 @@ echo "=== Verifying .app code signature ==="
 codesign --verify --deep --strict --verbose=2 "$APP_DIR"
 codesign -dv "$APP_DIR" 2>&1 || true
 
+PI_BIN="$APP_DIR/Contents/MacOS/pi"
+if [ ! -f "$PI_BIN" ] || [ ! -s "$PI_BIN" ]; then
+  echo "ERROR: Expected non-empty pi CLI binary missing: $PI_BIN" >&2
+  exit 1
+fi
+if [ ! -x "$PI_BIN" ]; then
+  echo "ERROR: Expected pi CLI binary to be executable: $PI_BIN" >&2
+  exit 1
+fi
+echo "OK: pi CLI ($(wc -c < "$PI_BIN" | tr -d ' ') bytes)"
+if [ "$(uname -m)" = "arm64" ] && [[ "$DMG_PATH" == *aarch64* ]]; then
+  PI_VERSION="$("$PI_BIN" --version)"
+  if [ -z "$PI_VERSION" ]; then
+    echo "ERROR: pi CLI --version returned empty output" >&2
+    exit 1
+  fi
+  echo "OK: pi CLI version: ${PI_VERSION}"
+fi
+
 ASSETS_CAR="$APP_DIR/Contents/Resources/Assets.car"
 if [ ! -f "$ASSETS_CAR" ] || [ ! -s "$ASSETS_CAR" ]; then
   echo "ERROR: Expected non-empty macOS 26 Assets.car missing: $ASSETS_CAR" >&2

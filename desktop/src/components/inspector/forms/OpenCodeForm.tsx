@@ -1,4 +1,4 @@
-import type { RefObject } from "react";
+import { useMemo, type RefObject } from "react";
 import type { EngineInfo } from "../../../types/api";
 import { useI18n } from "../../../i18n";
 import {
@@ -7,6 +7,24 @@ import {
   patchOpenCodeConfig,
 } from "../../../lib/parsers";
 import { SecretApiKeyField, TextField } from "./FormPrimitives";
+import { ModelCombobox } from "./ModelCombobox";
+
+/**
+ * Prefixes endpoint-native OpenCode model IDs with `<providerId>/` unless already prefixed.
+ */
+export function prefixOpenCodeModels(
+  models: readonly string[],
+  providerId: string
+): string[] {
+  const pid = providerId.trim();
+  if (!pid) return [...models];
+  const prefix = `${pid}/`;
+  return models.map((raw) => {
+    const m = raw.trim();
+    if (!m) return "";
+    return m.startsWith(prefix) ? m : `${prefix}${m}`;
+  });
+}
 
 interface OpenCodeFormProps {
   engine: EngineInfo;
@@ -17,6 +35,11 @@ interface OpenCodeFormProps {
   onSwitchToRawSecondary: () => void;
   onCopyText: (value: string) => void;
   apiKeyInputRef: RefObject<HTMLInputElement | null>;
+  availableModels?: readonly string[];
+  presetModels?: readonly string[];
+  fetchingModels?: boolean;
+  onFetchModels?: () => void;
+  disabled?: boolean;
 }
 
 export function OpenCodeForm({
@@ -28,9 +51,18 @@ export function OpenCodeForm({
   onSwitchToRawSecondary,
   onCopyText,
   apiKeyInputRef,
+  availableModels = [],
+  presetModels = [],
+  fetchingModels = false,
+  onFetchModels,
+  disabled = false,
 }: OpenCodeFormProps) {
   const { dict, fmt } = useI18n();
   const cfg = parseOpenCodeConfig(configDraft, authDraft);
+  const prefixedModels = useMemo(
+    () => prefixOpenCodeModels(availableModels, cfg.providerId),
+    [availableModels, cfg.providerId]
+  );
 
   return (
     <div className="inspector-fields">
@@ -43,13 +75,17 @@ export function OpenCodeForm({
         mono
       />
 
-      <TextField
+      <ModelCombobox
         id="inspector-model"
         label={dict.inspector.modelLabel}
         value={cfg.model}
         onChange={(v) => onConfigDraftChange(patchOpenCodeConfig(configDraft, { model: v }))}
         placeholder={dict.inspector.modelPlaceholderOpenCode}
-        mono
+        models={prefixedModels}
+        presetModels={presetModels}
+        fetchingModels={fetchingModels}
+        onFetchModels={onFetchModels}
+        disabled={disabled}
       />
 
       <TextField

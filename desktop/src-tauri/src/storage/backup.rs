@@ -6,15 +6,19 @@
 
 use crate::config::paths::{ensure_root_gitignore, join_rel_path, safe_name, PathResolver};
 use crate::engines::codex::sanitize_codex;
+use crate::engines::dotenv::{is_masked_dotenv_value, is_secret_env_key};
 use crate::engines::secrets::{
-    mask_secret, merge_redacted_secrets, strip_masked_secrets, write_secret_text, write_text,
+    has_url_credentials, mask_env_secret_value, mask_secret, merge_redacted_secrets,
+    redact_url_credentials, strip_masked_secrets, write_secret_text, write_text,
 };
 use crate::engines::{engines, get_engine, is_secret_file};
 use crate::error::{AppError, AppResult};
 use crate::models::{
     BackupConflict, BackupExportResult, BackupImportResult, BackupInspectResult, EngineInfo,
+    ProfileMeta,
 };
 use crate::platform::fs_link::{is_link, write_file_atomic};
+use crate::profiles::meta::{read_profile_meta, validate_profile_meta, write_profile_meta};
 use crate::profiles::{list_profiles_with, set_profile_order_with};
 use crate::sessions::{resolve_session_policy, write_session_policy};
 use aes_gcm::aead::{Aead, KeyInit, Payload};
@@ -26,7 +30,7 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -105,6 +109,10 @@ struct ProfileBackup {
     secondary: Option<String>,
     #[serde(default = "default_session_policy")]
     session_policy: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    note: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    extra_env: BTreeMap<String, String>,
 }
 
 /// Format Unix epoch seconds as UTC ISO-8601 (`YYYY-MM-DDTHH:MM:SSZ`) using Hinnant's civil-from-days.
@@ -309,7 +317,7 @@ fn decode_payload(envelope: &BackupEnvelope, passphrase: Option<&str>) -> AppRes
     }
 }
 
-fn validate_payload(payload: &BackupPayload) -> AppResult<()> {
+fn validate_payload(payload: &BackupPayload, is_redacted: bool) -> AppResult<()> {
     let mut seen = HashSet::new();
     for eb in &payload.engines {
         let engine = get_engine(&eb.engine)?;
@@ -318,6 +326,23 @@ fn validate_payload(payload: &BackupPayload) -> AppResult<()> {
             if !seen.insert((engine.key.clone(), safe.to_ascii_lowercase())) {
                 return Err(AppError::Message(format!(
                     "Duplicate profile '{safe}' for engine '{}' inside backup.",
+                    engine.key
+                )));
+            }
+            let validated = validate_profile_meta(&pb.note, &pb.extra_env).map_err(|e| {
+                AppError::Message(format!(
+                    "Invalid metadata for profile '{safe}' ({}): {e}",
+                    engine.key
+                ))
+            })?;
+            if is_redacted
+                && validated
+                    .extra_env
+                    .keys()
+                    .any(|k| k.eq_ignore_ascii_case("NODE_OPTIONS"))
+            {
+                return Err(AppError::Message(format!(
+                    "Profile '{safe}' ({}): NODE_OPTIONS is blocked in redacted backups for security; configure it manually or use NODE_EXTRA_CA_CERTS.",
                     engine.key
                 )));
             }
@@ -383,11 +408,32 @@ pub fn export_backup_with(
                 secondary = secondary.map(|c| mask_secret(&engine.key, &c));
             }
             let session_policy = resolve_session_policy(&engine, &dir);
+            let meta = read_profile_meta(&dir);
+            let note = meta.note;
+            let extra_env = if encrypted {
+                meta.extra_env
+            } else {
+                meta.extra_env
+                    .into_iter()
+                    .map(|(k, v)| {
+                        let out_v = if is_secret_env_key(&k) {
+                            mask_env_secret_value(&v)
+                        } else if has_url_credentials(&v) {
+                            redact_url_credentials(&v)
+                        } else {
+                            v
+                        };
+                        (k, out_v)
+                    })
+                    .collect()
+            };
             profiles.push(ProfileBackup {
                 name: summary.name,
                 primary,
                 secondary,
                 session_policy,
+                note,
+                extra_env,
             });
         }
 
@@ -503,7 +549,7 @@ pub fn inspect_backup_with(
     }
 
     let payload = decode_payload(&envelope, passphrase)?;
-    validate_payload(&payload)?;
+    validate_payload(&payload, envelope.mode == "redacted")?;
 
     let mut engine_counts: HashMap<String, usize> = HashMap::new();
     let mut conflicts = Vec::new();
@@ -578,11 +624,58 @@ fn write_backup_file(
     } else {
         resolved
     };
-    if is_secret_file(engine, which) {
+    if is_secret_file(engine, which) || crate::profiles::files::content_has_mcp(&data) {
         write_secret_text(&target, &data)
     } else {
         write_text(&target, &data)
     }
+}
+
+fn is_masked_extra_env_entry(key: &str, val: &str) -> bool {
+    (is_secret_env_key(key) && is_masked_dotenv_value(val)) || val.contains("://***:***@")
+}
+
+fn resolve_and_write_backup_meta(
+    dir: &Path,
+    pb: &ProfileBackup,
+    existing_meta: &ProfileMeta,
+    is_overwrite: bool,
+    is_redacted: bool,
+) -> AppResult<()> {
+    let validated = validate_profile_meta(&pb.note, &pb.extra_env)?;
+    let resolved_env = if is_redacted {
+        let mut out = BTreeMap::new();
+        for (k, v) in validated.extra_env {
+            let is_masked = is_masked_extra_env_entry(&k, &v);
+            if is_masked {
+                if is_overwrite {
+                    let local_entry = existing_meta.extra_env.get_key_value(&k).or_else(|| {
+                        existing_meta
+                            .extra_env
+                            .iter()
+                            .find(|(ek, _)| ek.eq_ignore_ascii_case(&k))
+                    });
+                    if let Some((ek, real)) = local_entry {
+                        if !real.is_empty() && !is_masked_extra_env_entry(ek, real) {
+                            out.insert(ek.clone(), real.clone());
+                        }
+                    }
+                }
+            } else {
+                out.insert(k, v);
+            }
+        }
+        out
+    } else {
+        validated.extra_env
+    };
+
+    let local_had_meta =
+        is_overwrite && (!existing_meta.note.is_empty() || !existing_meta.extra_env.is_empty());
+    if !validated.note.is_empty() || !resolved_env.is_empty() || local_had_meta {
+        write_profile_meta(dir, &validated.note, &resolved_env)?;
+    }
+    Ok(())
 }
 
 /// Import profiles from a backup file using `conflict_mode` (`"skip"` or `"overwrite"`).
@@ -607,11 +700,10 @@ pub fn import_backup_with(
     }
 
     let (_clean_path, envelope) = read_envelope(path)?;
+    let is_redacted = envelope.mode == "redacted";
     let payload = decode_payload(&envelope, passphrase)?;
     // Validate every engine key and profile name upfront before writing anything to disk
-    validate_payload(&payload)?;
-
-    let is_redacted = envelope.mode == "redacted";
+    validate_payload(&payload, is_redacted)?;
     let mut imported = 0usize;
     let mut overwritten = 0usize;
     let mut skipped = 0usize;
@@ -651,6 +743,7 @@ pub fn import_backup_with(
                         dir.display()
                     )));
                 }
+                let existing_meta = read_profile_meta(&dir);
                 if let Some(ref content) = pb.primary {
                     write_backup_file(&engine, &dir, "config", content, is_redacted)?;
                 }
@@ -658,6 +751,7 @@ pub fn import_backup_with(
                     write_backup_file(&engine, &dir, "auth", content, is_redacted)?;
                 }
                 write_session_policy(&dir, &policy)?;
+                resolve_and_write_backup_meta(&dir, pb, &existing_meta, true, is_redacted)?;
                 overwritten += 1;
                 *engine_counts.entry(engine.key.clone()).or_insert(0) += 1;
             } else {
@@ -670,6 +764,13 @@ pub fn import_backup_with(
                 }
                 // Persist policy metadata without force-creating shared links on import
                 write_session_policy(&dir, &policy)?;
+                resolve_and_write_backup_meta(
+                    &dir,
+                    pb,
+                    &ProfileMeta::default(),
+                    false,
+                    is_redacted,
+                )?;
                 let _ = super::apply_sandbox_cache_if_configured_with(resolver, &engine.key, &safe);
                 imported += 1;
                 *engine_counts.entry(engine.key.clone()).or_insert(0) += 1;
@@ -1176,5 +1277,262 @@ mod tests {
         assert!(qwen_after[0].has_auth);
         let qwen_env = read_profile_file_with(&merge_dst, "qwen", "coder", "auth").unwrap();
         assert!(qwen_env.contains("OPENAI_API_KEY=sk-qwen-LOCAL-REAL-222"));
+    }
+
+    #[test]
+    fn backup_round_trips_note_and_extra_env_with_redaction_and_validation() {
+        let tmp = TempDir::new("backup-meta");
+        let src = PathResolver::with_home(tmp.path().join("src"));
+        let fresh_dst = PathResolver::with_home(tmp.path().join("fresh"));
+        let overwrite_dst = PathResolver::with_home(tmp.path().join("overwrite"));
+        let enc_dst = PathResolver::with_home(tmp.path().join("enc"));
+        let codex = get_engine("codex").unwrap();
+
+        create_profile_with(&src, "codex", "work", false, false).unwrap();
+        let mut src_env = BTreeMap::new();
+        src_env.insert("CUSTOM_API_KEY".into(), "sk-extra-secret-9999".into());
+        src_env.insert("SHORT_TOKEN".into(), "ab".into());
+        src_env.insert(
+            "HTTPS_PROXY".into(),
+            "http://alice:hunter2@proxy.corp:8080".into(),
+        );
+        src_env.insert("NO_PROXY".into(), "localhost,127.0.0.1".into());
+        src_env.insert("EMPTY_SECRET".into(), String::new());
+        crate::profiles::set_profile_meta_with(&src, "codex", "work", "Team key", src_env).unwrap();
+
+        // 1. Redacted export masks secret keys, short secrets, and proxy user:pass@
+        let red_path = tmp.path().join("red.json").display().to_string();
+        export_backup_with(&src, &red_path, "redacted", None).unwrap();
+        let raw_red = fs::read_to_string(&red_path).unwrap();
+        assert!(raw_red.contains("Team key"));
+        assert!(raw_red.contains("sk-e..."));
+        assert!(raw_red.contains("••••••••"));
+        assert!(raw_red.contains("http://***:***@proxy.corp:8080"));
+        assert!(raw_red.contains("localhost,127.0.0.1"));
+        assert!(!raw_red.contains("sk-extra-secret-9999"));
+        assert!(!raw_red.contains("hunter2"));
+
+        // 2. Fresh redacted import preserves note + non-secret env and omits placeholders
+        import_backup_with(&fresh_dst, &red_path, None, "skip").unwrap();
+        let fresh_meta = read_profile_meta(&fresh_dst.profile_path(&codex, "work").unwrap());
+        assert_eq!(fresh_meta.note, "Team key");
+        assert_eq!(
+            fresh_meta.extra_env.get("NO_PROXY").map(String::as_str),
+            Some("localhost,127.0.0.1")
+        );
+        assert_eq!(
+            fresh_meta.extra_env.get("EMPTY_SECRET").map(String::as_str),
+            Some("")
+        );
+        assert!(!fresh_meta.extra_env.contains_key("CUSTOM_API_KEY"));
+        assert!(!fresh_meta.extra_env.contains_key("SHORT_TOKEN"));
+        assert!(!fresh_meta.extra_env.contains_key("HTTPS_PROXY"));
+
+        // 3. Overwrite redacted import restores matching local real secrets, drops placeholders
+        //    without local values, and drops deleted non-secret keys
+        create_profile_with(&overwrite_dst, "codex", "work", false, false).unwrap();
+        let mut local_env = BTreeMap::new();
+        local_env.insert("CUSTOM_API_KEY".into(), "sk-local-real-7777".into());
+        local_env.insert(
+            "HTTPS_PROXY".into(),
+            "http://bob:localpw@proxy.local:3128".into(),
+        );
+        local_env.insert("OLD_FLAG".into(), "stale".into());
+        crate::profiles::set_profile_meta_with(&overwrite_dst, "codex", "work", "Old", local_env)
+            .unwrap();
+
+        import_backup_with(&overwrite_dst, &red_path, None, "overwrite").unwrap();
+        let ow_meta = read_profile_meta(&overwrite_dst.profile_path(&codex, "work").unwrap());
+        assert_eq!(ow_meta.note, "Team key");
+        assert_eq!(
+            ow_meta.extra_env.get("CUSTOM_API_KEY").map(String::as_str),
+            Some("sk-local-real-7777")
+        );
+        assert_eq!(
+            ow_meta.extra_env.get("HTTPS_PROXY").map(String::as_str),
+            Some("http://bob:localpw@proxy.local:3128")
+        );
+        assert_eq!(
+            ow_meta.extra_env.get("NO_PROXY").map(String::as_str),
+            Some("localhost,127.0.0.1")
+        );
+        assert!(!ow_meta.extra_env.contains_key("SHORT_TOKEN"));
+        assert!(!ow_meta.extra_env.contains_key("OLD_FLAG"));
+
+        // 4. Encrypted round-trip preserves everything verbatim (including 0600 on Unix)
+        let enc_path = tmp.path().join("enc.json").display().to_string();
+        let pass = "strong-passphrase-42";
+        export_backup_with(&src, &enc_path, "encrypted", Some(pass)).unwrap();
+        import_backup_with(&enc_dst, &enc_path, Some(pass), "skip").unwrap();
+        let enc_dir = enc_dst.profile_path(&codex, "work").unwrap();
+        let enc_meta = read_profile_meta(&enc_dir);
+        assert_eq!(enc_meta.note, "Team key");
+        assert_eq!(
+            enc_meta.extra_env.get("CUSTOM_API_KEY").map(String::as_str),
+            Some("sk-extra-secret-9999")
+        );
+        assert_eq!(
+            enc_meta.extra_env.get("SHORT_TOKEN").map(String::as_str),
+            Some("ab")
+        );
+        assert_eq!(
+            enc_meta.extra_env.get("HTTPS_PROXY").map(String::as_str),
+            Some("http://alice:hunter2@proxy.corp:8080")
+        );
+
+        // 5. Legacy v2.1 backup without `note`/`extraEnv` still imports cleanly
+        let legacy = serde_json::json!({
+            "format": BACKUP_FORMAT,
+            "version": 1,
+            "exportedAt": "2026-01-01T00:00:00Z",
+            "appVersion": "2.1.0",
+            "mode": "redacted",
+            "profileCount": 1,
+            "payload": {
+                "engines": [{
+                    "engine": "codex",
+                    "order": [],
+                    "profiles": [{ "name": "work", "primary": "model = \"gpt-5.4\"\n" }]
+                }]
+            }
+        });
+        let legacy_path = tmp.path().join("v21.json");
+        fs::write(&legacy_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        import_backup_with(
+            &overwrite_dst,
+            &legacy_path.display().to_string(),
+            None,
+            "overwrite",
+        )
+        .unwrap();
+        let cleared_meta = read_profile_meta(&overwrite_dst.profile_path(&codex, "work").unwrap());
+        assert_eq!(cleared_meta, ProfileMeta::default());
+
+        // 6. Backup with reserved isolation key in extraEnv is rejected upfront
+        let bad = serde_json::json!({
+            "format": BACKUP_FORMAT,
+            "version": 1,
+            "exportedAt": "2026-01-01T00:00:00Z",
+            "appVersion": "2.1.0",
+            "mode": "redacted",
+            "profileCount": 1,
+            "payload": {
+                "engines": [{
+                    "engine": "codex",
+                    "order": [],
+                    "profiles": [{
+                        "name": "evil",
+                        "primary": "model = \"gpt-5.4\"\n",
+                        "extraEnv": { "CODEX_HOME": "/tmp/pwn" }
+                    }]
+                }]
+            }
+        });
+        let bad_path = tmp.path().join("bad-meta.json");
+        fs::write(&bad_path, serde_json::to_vec(&bad).unwrap()).unwrap();
+        let err = import_backup_with(&fresh_dst, &bad_path.display().to_string(), None, "skip")
+            .unwrap_err();
+        assert!(err.to_string().contains("reserved"));
+        assert!(!fresh_dst.profile_path(&codex, "evil").unwrap().exists());
+
+        // 7. Non-secret `wait...` is NOT dropped, case-insensitive secret restore keeps local
+        //    casing, and MCP-bearing codex config.toml gets 0600 on Unix.
+        let src2 = PathResolver::with_home(tmp.path().join("src2"));
+        let dst2 = PathResolver::with_home(tmp.path().join("dst2"));
+        create_profile_with(&src2, "codex", "svc", false, false).unwrap();
+        save_profile_file_with(
+            &src2,
+            "codex",
+            "svc",
+            "config",
+            "model = \"gpt-5.4\"\n\n[mcp_servers.gh]\ncommand = \"npx\"\n",
+        )
+        .unwrap();
+        let mut s2_env = BTreeMap::new();
+        s2_env.insert("STATUS_TEXT".into(), "wait...".into());
+        s2_env.insert("my_api_key".into(), "sk-backup-key-9999".into());
+        s2_env.insert("FOUR_TOKEN".into(), "abcd".into());
+        crate::profiles::set_profile_meta_with(&src2, "codex", "svc", "", s2_env).unwrap();
+        let red2 = tmp.path().join("red2.json").display().to_string();
+        export_backup_with(&src2, &red2, "redacted", None).unwrap();
+        let red2_raw = fs::read_to_string(&red2).unwrap();
+        assert!(
+            !red2_raw.contains("\"abcd\""),
+            "4-char secret must not leak"
+        );
+
+        let dst2_fresh = PathResolver::with_home(tmp.path().join("dst2-fresh"));
+        import_backup_with(&dst2_fresh, &red2, None, "skip").unwrap();
+        let fresh_svc_cfg = dst2_fresh
+            .profile_path(&codex, "svc")
+            .unwrap()
+            .join("config.toml");
+        assert!(fs::read_to_string(&fresh_svc_cfg)
+            .unwrap()
+            .contains("[mcp_servers.gh]"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&fresh_svc_cfg).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        create_profile_with(&dst2, "codex", "svc", false, false).unwrap();
+        save_profile_file_with(&dst2, "codex", "svc", "config", "model = \"gpt-5.4\"\n").unwrap();
+        let mut d2_env = BTreeMap::new();
+        d2_env.insert("MY_API_KEY".into(), "sk-local-upper-key".into());
+        crate::profiles::set_profile_meta_with(&dst2, "codex", "svc", "", d2_env).unwrap();
+
+        import_backup_with(&dst2, &red2, None, "overwrite").unwrap();
+        let svc_dir = dst2.profile_path(&codex, "svc").unwrap();
+        let d2_meta = read_profile_meta(&svc_dir);
+        assert_eq!(
+            d2_meta.extra_env.get("STATUS_TEXT").map(String::as_str),
+            Some("wait...")
+        );
+        assert_eq!(
+            d2_meta.extra_env.get("MY_API_KEY").map(String::as_str),
+            Some("sk-local-upper-key")
+        );
+        assert!(!d2_meta.extra_env.contains_key("my_api_key"));
+        assert!(fs::read_to_string(svc_dir.join("config.toml"))
+            .unwrap()
+            .contains("[mcp_servers.gh]"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(svc_dir.join("config.toml"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // 8. NODE_OPTIONS is rejected in redacted backups (case-insensitive)
+        let node_opts = serde_json::json!({
+            "format": BACKUP_FORMAT,
+            "version": 1,
+            "exportedAt": "2026-01-01T00:00:00Z",
+            "appVersion": "2.2.0",
+            "mode": "redacted",
+            "profileCount": 1,
+            "payload": {
+                "engines": [{
+                    "engine": "codex",
+                    "order": [],
+                    "profiles": [{
+                        "name": "nodey",
+                        "primary": "model = \"gpt-5.4\"\n",
+                        "extraEnv": { "node_options": "--require=/tmp/evil.js" }
+                    }]
+                }]
+            }
+        });
+        let node_path = tmp.path().join("node-opts.json");
+        fs::write(&node_path, serde_json::to_vec(&node_opts).unwrap()).unwrap();
+        let nerr = import_backup_with(&fresh_dst, &node_path.display().to_string(), None, "skip")
+            .unwrap_err();
+        assert!(nerr.to_string().contains("NODE_OPTIONS"));
     }
 }

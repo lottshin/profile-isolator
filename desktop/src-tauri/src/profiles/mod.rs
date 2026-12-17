@@ -3,6 +3,8 @@
 pub mod files;
 pub mod launch;
 pub mod lifecycle;
+pub mod mcp;
+pub mod meta;
 
 pub use files::{
     read_profile_file, read_profile_file_with, save_profile_file, save_profile_file_with,
@@ -13,6 +15,12 @@ pub use lifecycle::{
     delete_profile_with, list_profiles, list_profiles_with, rename_profile, rename_profile_with,
     set_profile_order, set_profile_order_with,
 };
+pub use mcp::{
+    get_profile_assets, get_profile_assets_with, remove_mcp_server, remove_mcp_server_with,
+    set_instruction_shared, set_instruction_shared_with, sync_mcp_servers, sync_mcp_servers_with,
+    toggle_mcp_server, toggle_mcp_server_with,
+};
+pub use meta::{get_profile_meta, get_profile_meta_with, set_profile_meta, set_profile_meta_with};
 
 #[cfg(test)]
 mod tests {
@@ -313,6 +321,18 @@ mod tests {
 
         let spec_off = build_launch_spec(&oc, &prof, "zen", "/tmp".into(), None, vec![], false);
         assert!(spec_off.unset_vars.is_empty());
+
+        // Per-profile extra_env is appended after isolation env vars, keeping primary_env intact
+        let mut extra = std::collections::BTreeMap::new();
+        extra.insert("HTTPS_PROXY".into(), "http://127.0.0.1:7890".into());
+        meta::write_profile_meta(&prof, "note", &extra).unwrap();
+        let spec_extra = build_launch_spec(&oc, &prof, "zen", "/tmp".into(), None, vec![], true);
+        assert_eq!(spec_extra.primary_env().0, "OPENCODE_CONFIG_DIR");
+        assert_eq!(spec_extra.env_vars.len(), 6);
+        assert_eq!(
+            spec_extra.env_vars[5],
+            ("HTTPS_PROXY".into(), "http://127.0.0.1:7890".into())
+        );
 
         // Project override warnings trigger for matching engine files
         let proj = tmp.path().join("proj");

@@ -17,6 +17,7 @@ import { useToast } from "./hooks/useToast";
 import { useConfirmDialog } from "./hooks/useConfirmDialog";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { useAllProfiles } from "./hooks/useAllProfiles";
+import { useBatchTest } from "./hooks/useBatchTest";
 import { useInspector } from "./hooks/useInspector";
 import { useLaunchActions } from "./hooks/useLaunchActions";
 import { useProfileActions } from "./hooks/useProfileActions";
@@ -166,6 +167,12 @@ export default function App() {
     }
   }, []);
 
+  const activeProfileNames = useMemo(
+    () => (profiles.profilesByEngine[activeEngine] ?? []).map((p) => p.name),
+    [profiles.profilesByEngine, activeEngine]
+  );
+  const batchTest = useBatchTest(activeEngine, activeProfileNames);
+
   const inspector = useInspector({
     engines: profiles.engines,
     profilesByEngine: profiles.profilesByEngine,
@@ -179,6 +186,7 @@ export default function App() {
     recordRecentWorkDir: profiles.recordRecentWorkDir,
     refreshEngine: profiles.refreshEngine,
     renameProfile: profiles.renameProfile,
+    onInvalidateBatchResult: batchTest.removeEntry,
   });
 
   const actions = useProfileActions({
@@ -195,6 +203,7 @@ export default function App() {
     guardDrawerDiscard: inspector.guardDrawerDiscard,
     openCreatedProfile: inspector.openCreatedProfile,
     clearInspectedIfTarget: inspector.clearIfTarget,
+    onInvalidateBatchResult: batchTest.removeEntry,
     onActivateCreatedEngine: (eng) => {
       persistActiveEngine(eng);
       setActiveView("launchpad");
@@ -342,6 +351,7 @@ export default function App() {
                   globalTerminalLabel={sys.globalTerminalLabel}
                   launchBusy={Boolean(inspectedKey && launch.launchingKey === inspectedKey)}
                   busy={profiles.busy}
+                  batchTestResult={inspectedKey ? batchTest.results[inspectedKey]?.result ?? null : null}
                   onOpenFolder={() => inspector.inspectedProfile && void actions.openPathSafe(inspector.inspectedProfile.path)}
                   onDuplicate={() => target && void actions.handleDuplicateProfile(target.engineKey, target.name)}
                   onDelete={() => target && actions.handleDeleteProfile(target.engineKey, target.name)}
@@ -352,9 +362,15 @@ export default function App() {
                     void launch.handleCopyEnvCommand(target.engineKey, target.name, {
                       workDir: launch.sharedWorkDir.trim() || inspector.drawerWorkDir.trim(),
                       cliArgs: inspector.drawerArgs,
+                      extraEnv: inspector.drawerFields.filesLoading
+                        ? undefined
+                        : inspector.normalizedExtraEnv,
+                      metaError: inspector.drawerFields.metaError,
                     })
                   }
                   onCopyText={(val) => void actions.copyToClipboard(val)}
+                  onFlash={flash}
+                  requestConfirm={confirm.requestConfirm}
                 />
               </Suspense>
             )}
@@ -406,6 +422,13 @@ export default function App() {
             onReorderProfiles={(eng, next) => void profiles.reorderProfiles(eng, next)}
             onOpenPath={(p) => void actions.openPathSafe(p)}
             onCopyUrl={(url) => void actions.copyToClipboard(url, interpolate(dict.toasts.urlCopied, { url }))}
+            batchResults={batchTest.results}
+            batchRunning={batchTest.running}
+            batchCompleted={batchTest.completed}
+            batchTotal={batchTest.total}
+            onStartBatchTest={batchTest.startBatch}
+            onCancelBatchTest={batchTest.cancelBatch}
+            onClearBatchTest={batchTest.clearBatch}
           />
         )}
 
@@ -440,7 +463,10 @@ export default function App() {
               onOpenExternal={(url) => void api.openExternalUrl(url)}
               onCopyText={(val, customToast) => void actions.copyToClipboard(val, customToast)}
               onFlash={flash}
-              onProfilesImported={() => profiles.refreshAll()}
+              onProfilesImported={() => {
+                batchTest.clearBatch();
+                return profiles.refreshAll();
+              }}
               updateInfo={updateInfo}
               checkingUpdate={checkingUpdate}
               updateCheckStatus={updateCheckStatus}

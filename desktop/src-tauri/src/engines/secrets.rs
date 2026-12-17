@@ -14,25 +14,84 @@ use std::sync::LazyLock;
 
 static RE_JSON_SECRETS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)("(?:[A-Z0-9_]*(?:API_KEY|AUTH_TOKEN|ACCESS_KEY|SECRET_KEY|TOKEN|SECRET|PASSWORD)|accessToken|refreshToken|apiKey|api_key|auth_token|bearer_token|token|secret|password|key|access|refresh)"\s*:\s*")([^"]{4})[^"]*(")"#,
+        r#"(?i)("(?:[A-Z0-9_]*(?:API_KEY|APIKEY|AUTH_TOKEN|ACCESS_KEY|SECRET_KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE)|accessToken|refreshToken|apiKey|api_key|apikey|auth_token|bearer_token|token|secret|password|passwd|passphrase|authorization|x-api-key|x-goog-api-key|cookie|key|access|refresh)"\s*:\s*")([^"]{4})[^"]*(")"#,
     )
     .unwrap()
 });
 
 static RE_TOML_SECRETS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?im)^(\s*(?:api_key|openai_api_key|auth_token|bearer_token)\s*=\s*")([^"]{4})[^"]*(")"#,
+        r#"(?im)^(\s*(?:(?:api_key|openai_api_key|apikey|auth_token|bearer_token|authorization|x-api-key|x-goog-api-key|cookie|passwd|passphrase)|"(?:api_key|openai_api_key|apikey|auth_token|bearer_token|authorization|x-api-key|x-goog-api-key|cookie|passwd|passphrase)")\s*=\s*")([^"]{4})[^"]*(")"#,
     )
     .unwrap()
 });
 
-/// Mask API keys and OAuth tokens in JSON/TOML/`.env` configuration text while retaining a 4-char prefix.
+static RE_URL_CREDENTIALS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)([a-z][a-z0-9+.-]*://)([^/\s?#]+)@").unwrap());
+
+/// Variant of `RE_URL_CREDENTIALS` that stops at quotes/backticks so redacting free-form
+/// JSON/TOML/dotenv text never spans across adjacent string literals.
+static RE_TEXT_URL_CREDENTIALS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)([a-z][a-z0-9+.-]*://)([^/\s?#"'`]+)@"#).unwrap());
+
+/// Returns `true` if `val` contains an embedded `scheme://userinfo@host` authority.
+pub fn has_url_credentials(val: &str) -> bool {
+    RE_URL_CREDENTIALS.is_match(val)
+}
+
+/// Replace `scheme://user:pass@host` (or `scheme://user@host`) with `scheme://***:***@host`.
+pub fn redact_url_credentials(val: &str) -> String {
+    RE_URL_CREDENTIALS
+        .replace_all(val, "${1}***:***@")
+        .into_owned()
+}
+
+/// Strip query string and fragment and redact embedded `userinfo@` credentials for safe display.
+pub fn sanitize_url_for_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let without_query = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+    redact_url_credentials(without_query)
+}
+
+/// Returns `true` if an environment variable should be treated as sensitive (secret name or URL with credentials).
+pub fn is_sensitive_env_entry(key: &str, val: &str) -> bool {
+    is_secret_env_key(key) || has_url_credentials(val)
+}
+
+/// Returns `true` if `val` is a masked secret placeholder or contains redacted URL credentials.
+pub fn is_redacted_env_value(val: &str) -> bool {
+    is_masked_dotenv_value(val) || val.contains("://***:***@")
+}
+
+/// Mask a single secret environment variable value with a 4-char prefix (or bullets if 4 chars or shorter).
+pub fn mask_env_secret_value(val: &str) -> String {
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if is_masked_dotenv_value(trimmed) {
+        return trimmed.to_string();
+    }
+    if trimmed.chars().count() <= 4 {
+        "••••••••".to_string()
+    } else {
+        let p4: String = trimmed.chars().take(4).collect();
+        format!("{p4}...")
+    }
+}
+
+/// Mask API keys, OAuth tokens, and embedded URL credentials in JSON/TOML/`.env` configuration text
+/// while retaining a 4-char prefix for key values and keeping JSON/TOML structure valid.
 pub fn mask_secret(_engine_key: &str, text: &str) -> String {
     if text.is_empty() {
         return String::new();
     }
     let out = RE_JSON_SECRETS.replace_all(text, r#"$1$2...$3"#);
     let out = RE_TOML_SECRETS.replace_all(&out, r#"$1$2...$3"#);
+    let out = RE_TEXT_URL_CREDENTIALS.replace_all(&out, "${1}***:***@");
     mask_dotenv_secrets(&out)
 }
 
@@ -118,16 +177,22 @@ pub fn has_real_secret(text: &str) -> bool {
 pub fn is_json_secret_key(key: &str) -> bool {
     is_secret_env_key(key)
         || matches!(
-            key.to_ascii_lowercase().as_str(),
+            key.trim().to_ascii_lowercase().as_str(),
             "accesstoken"
                 | "refreshtoken"
                 | "apikey"
                 | "api_key"
                 | "auth_token"
                 | "bearer_token"
+                | "authorization"
+                | "x-api-key"
+                | "x-goog-api-key"
+                | "cookie"
                 | "token"
                 | "secret"
                 | "password"
+                | "passwd"
+                | "passphrase"
                 | "key"
                 | "access"
                 | "refresh"
@@ -484,5 +549,49 @@ mod tests {
         write_secret_text(&p, "{}\n").unwrap();
         let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn masks_short_env_secrets_headers_and_url_credentials_safely() {
+        assert_eq!(mask_env_secret_value(""), "");
+        assert_eq!(mask_env_secret_value("   "), "");
+        assert_eq!(mask_env_secret_value("ab"), "••••••••");
+        assert_eq!(mask_env_secret_value("abcd"), "••••••••");
+        assert_eq!(mask_env_secret_value("  abcd  "), "••••••••");
+        assert_eq!(mask_env_secret_value(" sk-real-123"), "sk-r...");
+        assert_eq!(mask_env_secret_value("••••••••"), "••••••••");
+        assert_eq!(mask_env_secret_value("sk-r..."), "sk-r...");
+
+        let json = r#"{"headers":{"Authorization":"Bearer sk-secret-12345","X-API-Key":"xk-secret-999","X-Goog-Api-Key":"AIzaSecret999","Cookie":"sid=secretcookie"},"url":"https://alice:pw@mcp.example.com/sse"}"#;
+        let masked_json = mask_secret("claude", json);
+        let parsed: serde_json::Value = serde_json::from_str(&masked_json).unwrap();
+        assert_eq!(parsed["headers"]["Authorization"], "Bear...");
+        assert_eq!(parsed["headers"]["X-API-Key"], "xk-s...");
+        assert_eq!(parsed["headers"]["X-Goog-Api-Key"], "AIza...");
+        assert_eq!(parsed["headers"]["Cookie"], "sid=...");
+        assert_eq!(parsed["url"], "https://***:***@mcp.example.com/sse");
+        assert!(!masked_json.contains("sk-secret-12345"));
+        assert!(!masked_json.contains("pw@"));
+
+        // Minified JSON with URL followed by an email field must stay valid JSON
+        let minified = r#"{"url":"https://example.com","email":"alice@example.com"}"#;
+        let masked_min = mask_secret("claude", minified);
+        assert_eq!(masked_min, minified);
+        assert!(serde_json::from_str::<serde_json::Value>(&masked_min).is_ok());
+
+        let toml = "[mcp_servers.a.http_headers]\nAuthorization = \"Bearer tok-9999\"\n\"X-API-Key\" = \"key-8888\"\nurl = \"https://bob:pass@mcp.example.com\"\n";
+        let masked_toml = mask_secret("codex", toml);
+        assert!(masked_toml.contains("Authorization = \"Bear...\""));
+        assert!(masked_toml.contains("\"X-API-Key\" = \"key-...\""));
+        assert!(masked_toml.contains("url = \"https://***:***@mcp.example.com\""));
+        assert!(toml::from_str::<toml::Table>(&masked_toml).is_ok());
+
+        assert_eq!(
+            sanitize_url_for_display("https://u:p@api.example.com/v1?api_key=leak#frag"),
+            "https://***:***@api.example.com/v1"
+        );
+        assert!(is_json_secret_key("Authorization"));
+        assert!(is_json_secret_key("X-API-Key"));
+        assert!(is_json_secret_key("X-Goog-Api-Key"));
     }
 }

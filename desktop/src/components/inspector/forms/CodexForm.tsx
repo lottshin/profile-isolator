@@ -8,6 +8,7 @@ import {
 } from "../../../lib/parsers";
 import { AlertIcon } from "../../ui/Icons";
 import { SecretApiKeyField, TextField } from "./FormPrimitives";
+import { ModelCombobox } from "./ModelCombobox";
 
 interface CodexFormProps {
   configDraft: string;
@@ -16,6 +17,11 @@ interface CodexFormProps {
   onAuthDraftChange: (next: string) => void;
   onCopyText: (value: string) => void;
   apiKeyInputRef: RefObject<HTMLInputElement | null>;
+  availableModels?: readonly string[];
+  presetModels?: readonly string[];
+  fetchingModels?: boolean;
+  onFetchModels?: () => void;
+  disabled?: boolean;
 }
 
 export function CodexForm({
@@ -25,6 +31,11 @@ export function CodexForm({
   onAuthDraftChange,
   onCopyText,
   apiKeyInputRef,
+  availableModels = [],
+  presetModels = [],
+  fetchingModels = false,
+  onFetchModels,
+  disabled = false,
 }: CodexFormProps) {
   const { dict } = useI18n();
   const cfg = parseCodexConfig(configDraft);
@@ -44,13 +55,17 @@ export function CodexForm({
         mono
       />
 
-      <TextField
+      <ModelCombobox
         id="inspector-model"
         label={dict.inspector.modelLabel}
         value={cfg.model}
         onChange={(v) => onConfigDraftChange(patchCodexConfig(configDraft, { model: v }))}
         placeholder={dict.inspector.modelPlaceholderCodex}
-        mono
+        models={availableModels}
+        presetModels={presetModels}
+        fetchingModels={fetchingModels}
+        onFetchModels={onFetchModels}
+        disabled={disabled}
       />
 
       <div className="form-grid-2">

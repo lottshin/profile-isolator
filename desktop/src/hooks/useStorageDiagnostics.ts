@@ -349,7 +349,9 @@ export function useStorageDiagnostics({
           title: interpolate(dict.storage.confirmCleanAllTitle, {
             engine: eng?.label ?? engineKey,
           }),
-          message: dict.storage.confirmCleanAllMsg,
+          message: interpolate(dict.storage.confirmCleanAllMsg, {
+            engine: eng?.label ?? engineKey,
+          }),
           confirmLabel: dict.storage.cleanAllBtn,
           danger: true,
         },

@@ -4,9 +4,16 @@ use crate::platform::fs_link::is_link;
 use std::fs;
 use std::path::Path;
 
-/// Escape single quotes for PowerShell single-quoted literals.
+/// Escape ASCII and Unicode single quotes for PowerShell single-quoted literals.
 pub fn ps_quote(s: &str) -> String {
-    s.replace('\'', "''")
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        out.push(c);
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Best-effort cleanup of ephemeral `.lock` files under profile `tmp/` / `.tmp/`.
@@ -139,6 +146,10 @@ mod tests {
         assert_eq!(
             ps_quote(r"C:\Users\O'Brien\work"),
             r"C:\Users\O''Brien\work"
+        );
+        assert_eq!(
+            ps_quote("a'b\u{2018}c\u{2019}d\u{201A}e\u{201B}f"),
+            "a''b\u{2018}\u{2018}c\u{2019}\u{2019}d\u{201A}\u{201A}e\u{201B}\u{201B}f"
         );
     }
 }

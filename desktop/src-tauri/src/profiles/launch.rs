@@ -2,7 +2,7 @@
 //! strict `sessionPolicy` preparation, project-override warnings, conflicting env scrubbing,
 //! and terminal/CLI spawning.
 
-use super::files::validate_work_dir;
+pub(crate) use super::files::validate_work_dir;
 use crate::config::load_global_settings_with;
 use crate::config::paths::{join_rel_path, PathResolver};
 use crate::diagnostics::detect_project_overrides;
@@ -149,7 +149,11 @@ pub(crate) fn collect_project_override_warnings(
     }
 }
 
-fn repair_runtime_sqlite_dbs(engine: &EngineInfo, path: &Path, warnings: &mut Vec<String>) {
+pub(crate) fn repair_runtime_sqlite_dbs(
+    engine: &EngineInfo,
+    path: &Path,
+    warnings: &mut Vec<String>,
+) {
     if engine.key == "codex" {
         match detach_shared_state_db(path) {
             Ok(true) => warnings.push(
@@ -246,8 +250,13 @@ pub(crate) fn build_launch_spec(
     } else {
         Vec::new()
     };
+    let mut env_vars = launch_env_vars(engine, path);
+    let meta = super::meta::read_profile_meta(path);
+    for (k, v) in meta.extra_env {
+        env_vars.push((k, v));
+    }
     LaunchSpec {
-        env_vars: launch_env_vars(engine, path),
+        env_vars,
         unset_vars,
         work_dir,
         title: format!("{} - {name}", engine.key),

@@ -1,5 +1,6 @@
 //! Profile Isolator desktop backend library (Windows, macOS, Linux).
 
+pub mod cli_companion;
 pub mod commands;
 pub mod config;
 pub mod diagnostics;
@@ -28,6 +29,7 @@ pub fn run() {
             cmd_engines,
             cmd_platform_info,
             cmd_cli_status,
+            cmd_cli_install_info,
             cmd_list_terminals,
             cmd_get_global_settings,
             cmd_set_terminal_preference,
@@ -47,6 +49,13 @@ pub fn run() {
             cmd_read_file,
             cmd_save_file,
             cmd_mask_secret,
+            cmd_get_profile_meta,
+            cmd_set_profile_meta,
+            cmd_get_profile_assets,
+            cmd_set_instruction_shared,
+            cmd_sync_mcp_servers,
+            cmd_toggle_mcp_server,
+            cmd_remove_mcp_server,
             cmd_share_sessions,
             cmd_share_all,
             cmd_set_session_policy,

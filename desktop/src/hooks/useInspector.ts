@@ -5,12 +5,14 @@ import type {
   FileValidation,
   InspectorFocusField,
   InspectorMode,
+  ProfileMeta,
   ProfileSummary,
   ProfileTarget,
   SessionPolicy,
   ToastMessage,
 } from "../types/api";
 import type { Dictionary } from "../i18n/en";
+import type { EnvDraftRow } from "../components/inspector/forms/ProfileMetaSection";
 import { interpolate } from "../i18n";
 import { api } from "../lib/api";
 import {
@@ -20,6 +22,15 @@ import {
   validateFileLocal,
 } from "../lib/parsers";
 import { formatInvokeError } from "../lib/format";
+import {
+  MAX_ENV_KEY_LEN,
+  MAX_ENV_VAL_LEN,
+  MAX_EXTRA_ENV_ENTRIES,
+  MAX_NOTE_LENGTH,
+  normalizeEnvEntries,
+  validateEnvEntries,
+  validateProfileNote,
+} from "../lib/validation";
 
 interface UseInspectorParams {
   engines: EngineInfo[];
@@ -34,6 +45,7 @@ interface UseInspectorParams {
   recordRecentWorkDir: (dir: string) => void;
   refreshEngine: (engineKey: string) => Promise<void>;
   renameProfile: (engineKey: string, oldName: string, newName: string) => Promise<string>;
+  onInvalidateBatchResult?: (engineKey: string, name: string) => void;
 }
 
 export function useInspector({
@@ -49,12 +61,14 @@ export function useInspector({
   recordRecentWorkDir,
   refreshEngine,
   renameProfile,
+  onInvalidateBatchResult,
 }: UseInspectorParams) {
   const [inspectedTarget, setInspectedTarget] = useState<ProfileTarget | null>(null);
   const [inspectorMode, setInspectorMode] = useState<InspectorMode>("visual");
   const [rawFile, setRawFile] = useState<"config" | "auth">("config");
   const [focusRenameSignal, setFocusRenameSignal] = useState(0);
   const [focusCredentialsSignal, setFocusCredentialsSignal] = useState(0);
+  const [assetsReloadNonce, setAssetsReloadNonce] = useState(0);
 
   const [configSaved, setConfigSaved] = useState("");
   const [configDraft, setConfigDraft] = useState("");
@@ -67,6 +81,11 @@ export function useInspector({
   const [authValidation, setAuthValidation] = useState<FileValidation | null>(null);
 
   const [maskSecrets, setMaskSecrets] = useState(true);
+  const [metaSaved, setMetaSaved] = useState<ProfileMeta>({ note: "", extraEnv: {} });
+  const [noteDraft, setNoteDraft] = useState("");
+  const [envRowsDraft, setEnvRowsDraft] = useState<EnvDraftRow[]>([]);
+  const envRowSeqRef = useRef(0);
+
   const [drawerWorkDir, setDrawerWorkDir] = useState("");
   const [drawerWorkDirSaved, setDrawerWorkDirSaved] = useState("");
   const [drawerWorkDirValid, setDrawerWorkDirValid] = useState(true);
@@ -82,8 +101,51 @@ export function useInspector({
   } | null>(null);
 
   const fileLoadSeqRef = useRef(0);
+  const reloadSeqRef = useRef(0);
   const profilesRef = useRef(profilesByEngine);
   profilesRef.current = profilesByEngine;
+
+  useEffect(() => {
+    return () => {
+      fileLoadSeqRef.current += 1;
+      reloadSeqRef.current += 1;
+    };
+  }, []);
+
+  const makeEnvRows = useCallback(
+    (record: Record<string, string>, prevRows?: EnvDraftRow[]): EnvDraftRow[] => {
+      const prevIdByKey = new Map<string, string>();
+      if (prevRows) {
+        for (const row of prevRows) {
+          const k = row.key.trim();
+          if (k && !prevIdByKey.has(k)) prevIdByKey.set(k, row.id);
+        }
+      }
+      return Object.entries(record).map(([key, value]) => ({
+        id: prevIdByKey.get(key) ?? `env-${++envRowSeqRef.current}`,
+        key,
+        value,
+      }));
+    },
+    []
+  );
+
+  const handleAddEnvRow = useCallback(() => {
+    setEnvRowsDraft((prev) => [...prev, { id: `env-${++envRowSeqRef.current}`, key: "", value: "" }]);
+  }, []);
+
+  const handleUpdateEnvRow = useCallback(
+    (id: string, patch: { key?: string; value?: string }) => {
+      setEnvRowsDraft((prev) =>
+        prev.map((row) => (row.id === id ? { ...row, ...patch } : row))
+      );
+    },
+    []
+  );
+
+  const handleRemoveEnvRow = useCallback((id: string) => {
+    setEnvRowsDraft((prev) => prev.filter((row) => row.id !== id));
+  }, []);
 
   const inspectedEngine = useMemo(
     () =>
@@ -104,12 +166,70 @@ export function useInspector({
     return (profilesByEngine[inspectedTarget.engineKey] ?? []).map((p) => p.name);
   }, [profilesByEngine, inspectedTarget]);
 
+  const noteErr = useMemo(() => validateProfileNote(noteDraft), [noteDraft]);
+  const envErr = useMemo(() => validateEnvEntries(envRowsDraft), [envRowsDraft]);
+  const normalizedExtraEnv = useMemo(() => normalizeEnvEntries(envRowsDraft), [envRowsDraft]);
+
+  const metaError = useMemo(() => {
+    if (noteErr === "note_control_chars") {
+      return dict.inspector.metaErrNoteControlChars;
+    }
+    if (noteErr === "note_too_long") {
+      return interpolate(dict.inspector.metaErrNoteTooLong, { max: MAX_NOTE_LENGTH });
+    }
+    if (!envErr) return null;
+    switch (envErr.code) {
+      case "too_many":
+        return interpolate(dict.inspector.metaErrTooMany, { max: MAX_EXTRA_ENV_ENTRIES });
+      case "missing_key":
+        return interpolate(dict.inspector.metaErrMissingKey, { row: envErr.index + 1 });
+      case "key_too_long":
+        return interpolate(dict.inspector.metaErrKeyTooLong, {
+          key: envErr.key,
+          max: MAX_ENV_KEY_LEN,
+        });
+      case "invalid_key":
+        return interpolate(dict.inspector.metaErrInvalidKey, { key: envErr.key });
+      case "reserved_key":
+        return interpolate(dict.inspector.metaErrReservedKey, { key: envErr.key });
+      case "duplicate_key":
+        return interpolate(dict.inspector.metaErrDuplicateKey, { key: envErr.key });
+      case "value_too_long":
+        return interpolate(dict.inspector.metaErrValueTooLong, {
+          key: envErr.key,
+          max: MAX_ENV_VAL_LEN,
+        });
+      case "value_newline":
+        return interpolate(dict.inspector.metaErrValueNewline, { key: envErr.key });
+      default:
+        return null;
+    }
+  }, [noteErr, envErr, dict.inspector]);
+
+  const metaDirty = useMemo(() => {
+    if (noteDraft.trim() !== metaSaved.note) return true;
+    if (noteErr !== null || envErr !== null) return true;
+    const savedKeys = Object.keys(metaSaved.extraEnv);
+    const nextKeys = Object.keys(normalizedExtraEnv);
+    if (savedKeys.length !== nextKeys.length) return true;
+    for (const k of savedKeys) {
+      if (
+        !Object.hasOwn(normalizedExtraEnv, k) ||
+        normalizedExtraEnv[k] !== metaSaved.extraEnv[k]
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }, [noteDraft, metaSaved, noteErr, envErr, normalizedExtraEnv]);
+
   const configDirty = configDraft !== configSaved;
   const authDirty = authDraft !== authSaved;
   const workDirDirty = drawerWorkDir.trim() !== drawerWorkDirSaved.trim();
   const cliArgsDirty = drawerArgs.trim() !== drawerArgsSaved.trim();
   const drawerHasDirty =
-    Boolean(inspectedTarget) && (configDirty || authDirty || workDirDirty || cliArgsDirty);
+    Boolean(inspectedTarget) &&
+    (configDirty || authDirty || metaDirty || workDirDirty || cliArgsDirty);
 
   const loadInspectedFiles = useCallback(
     async (target: ProfileTarget | null) => {
@@ -122,6 +242,9 @@ export function useInspector({
       setAuthMasked("");
       setConfigValidation(null);
       setAuthValidation(null);
+      setMetaSaved({ note: "", extraEnv: {} });
+      setNoteDraft("");
+      setEnvRowsDraft([]);
 
       if (!target) {
         setFilesLoading(false);
@@ -150,15 +273,26 @@ export function useInspector({
       setFilesLoading(true);
 
       try {
-        const [cfg, auth] = await Promise.all([
+        const [cfg, auth, meta] = await Promise.all([
           api.readFile(target.engineKey, target.name, "config"),
           api.readFile(target.engineKey, target.name, "auth"),
+          api.getProfileMeta(target.engineKey, target.name).catch(() => ({
+            note: "",
+            extraEnv: {},
+          })),
         ]);
         if (seq !== fileLoadSeqRef.current) return;
         setConfigSaved(cfg);
         setConfigDraft(cfg);
         setAuthSaved(auth);
         setAuthDraft(auth);
+        const cleanMeta: ProfileMeta = {
+          note: (meta?.note ?? "").trim(),
+          extraEnv: { ...(meta?.extraEnv ?? {}) },
+        };
+        setMetaSaved(cleanMeta);
+        setNoteDraft(cleanMeta.note);
+        setEnvRowsDraft(makeEnvRows(cleanMeta.extraEnv));
         setConfigValidation(validateFileLocal(target.engineKey, "config", cfg));
         setAuthValidation(validateFileLocal(target.engineKey, "auth", auth));
         const cfgHasSecrets = fileCanContainSecrets(target.engineKey, "config");
@@ -180,7 +314,7 @@ export function useInspector({
         }
       }
     },
-    [getProfileWorkDir, getProfileArgs, flash]
+    [getProfileWorkDir, getProfileArgs, flash, makeEnvRows]
   );
 
   const inspectedIdentity = inspectedTarget
@@ -244,8 +378,13 @@ export function useInspector({
     async (which: "config" | "auth") => {
       if (!inspectedTarget) return;
       const { engineKey, name } = inspectedTarget;
+      const loadSeq = fileLoadSeqRef.current;
+      const rSeq = ++reloadSeqRef.current;
+      const isStale = () =>
+        fileLoadSeqRef.current !== loadSeq || reloadSeqRef.current !== rSeq;
       try {
         const text = await api.readFile(engineKey, name, which);
+        if (isStale()) return;
         if (which === "config") {
           const cfgHasSecrets = fileCanContainSecrets(engineKey, "config");
           setConfigSaved(text);
@@ -253,17 +392,23 @@ export function useInspector({
           setConfigValidation(validateFileLocal(engineKey, "config", text));
           setConfigMasked(cfgHasSecrets ? maskSecretTextLocal(engineKey, text) : text);
           if (cfgHasSecrets) {
-            setConfigMasked(await api.maskSecret(engineKey, text));
+            const masked = await api.maskSecret(engineKey, text);
+            if (isStale()) return;
+            setConfigMasked(masked);
           }
         } else {
           setAuthSaved(text);
           setAuthDraft(text);
           setAuthValidation(validateFileLocal(engineKey, "auth", text));
           setAuthMasked(maskSecretTextLocal(engineKey, text));
-          setAuthMasked(await api.maskSecret(engineKey, text));
+          const masked = await api.maskSecret(engineKey, text);
+          if (isStale()) return;
+          setAuthMasked(masked);
         }
       } catch (err) {
-        flash("error", formatInvokeError(err));
+        if (!isStale()) {
+          flash("error", formatInvokeError(err));
+        }
       }
     },
     [inspectedTarget, flash]
@@ -305,7 +450,11 @@ export function useInspector({
       const sameProfile =
         inspectedTarget?.engineKey === engineKey && inspectedTarget?.name === name;
       if (sameProfile) {
-        triggerFocus();
+        if (focusField === "rename" && drawerHasDirty) {
+          guardDrawerDiscard(triggerFocus);
+        } else {
+          triggerFocus();
+        }
         return;
       }
 
@@ -316,7 +465,7 @@ export function useInspector({
         triggerFocus();
       });
     },
-    [inspectedTarget, guardDrawerDiscard]
+    [inspectedTarget, drawerHasDirty, guardDrawerDiscard]
   );
 
   const openCreatedProfile = useCallback((engineKey: string, name: string) => {
@@ -381,6 +530,10 @@ export function useInspector({
       );
       return false;
     }
+    if (metaError) {
+      flash("warn", metaError);
+      return false;
+    }
 
     const trimmedWd = drawerWorkDir.trim();
     if (trimmedWd) {
@@ -394,10 +547,14 @@ export function useInspector({
 
     if (!drawerHasDirty) return true;
 
+    let savedAny = false;
+    let savedConnRelated = false;
     try {
       setDrawerSaving(true);
       if (configDirty) {
         await api.saveFile(engineKey, name, "config", configDraft);
+        savedAny = true;
+        savedConnRelated = true;
         if (engineKey === "codex" && configDraft.includes("model_catalog_json")) {
           const persisted = await api.readFile(engineKey, name, "config");
           setConfigSaved(persisted);
@@ -405,25 +562,59 @@ export function useInspector({
         } else {
           setConfigSaved(configDraft);
         }
+        setAssetsReloadNonce((n) => n + 1);
       }
       if (authDirty) {
         await api.saveFile(engineKey, name, "auth", authDraft);
+        savedAny = true;
+        savedConnRelated = true;
         setAuthSaved(authDraft);
+      }
+      if (metaDirty) {
+        const trimmedNote = noteDraft.trim();
+        const savedEnv = { ...normalizedExtraEnv };
+        await api.setProfileMeta(engineKey, name, trimmedNote, savedEnv);
+        savedAny = true;
+        savedConnRelated = true;
+        setMetaSaved({ note: trimmedNote, extraEnv: savedEnv });
+        setNoteDraft(trimmedNote);
+        setEnvRowsDraft((prev) => makeEnvRows(savedEnv, prev));
       }
       if (workDirDirty) {
         setProfileWorkDir(engineKey, name, trimmedWd);
+        savedAny = true;
         setDrawerWorkDirSaved(trimmedWd);
         if (trimmedWd) recordRecentWorkDir(trimmedWd);
       }
       if (cliArgsDirty) {
         setProfileArgs(engineKey, name, drawerArgs.trim());
+        savedAny = true;
         setDrawerArgsSaved(drawerArgs.trim());
+      }
+      if (savedConnRelated) {
+        onInvalidateBatchResult?.(engineKey, name);
       }
       await refreshEngine(engineKey);
       flash("ok", dict.inspector.saveSuccess);
       return true;
     } catch (err) {
-      flash("error", formatInvokeError(err));
+      if (savedConnRelated) {
+        onInvalidateBatchResult?.(engineKey, name);
+      }
+      if (savedAny) {
+        try {
+          await refreshEngine(engineKey);
+        } catch {
+          /* Preserve primary save error */
+        }
+      }
+      const errMsg = formatInvokeError(err);
+      flash(
+        "error",
+        savedAny
+          ? interpolate(dict.inspector.savePartialError, { error: errMsg })
+          : errMsg
+      );
       return false;
     } finally {
       setDrawerSaving(false);
@@ -437,11 +628,16 @@ export function useInspector({
     rawFile,
     configDirty,
     authDirty,
+    metaDirty,
     workDirDirty,
     cliArgsDirty,
     drawerHasDirty,
     configValidation,
     authValidation,
+    metaError,
+    noteDraft,
+    normalizedExtraEnv,
+    makeEnvRows,
     drawerWorkDir,
     drawerArgs,
     configDraft,
@@ -451,6 +647,7 @@ export function useInspector({
     setProfileWorkDir,
     recordRecentWorkDir,
     setProfileArgs,
+    onInvalidateBatchResult,
     refreshEngine,
     flash,
     dict.inspector,
@@ -461,10 +658,14 @@ export function useInspector({
       if (!inspectedTarget) return;
       const engineKey = inspectedTarget.engineKey;
       const renamed = await renameProfile(engineKey, oldName, newName);
+      onInvalidateBatchResult?.(engineKey, oldName);
+      if (renamed !== oldName) {
+        onInvalidateBatchResult?.(engineKey, renamed);
+      }
       setInspectedTarget({ engineKey, name: renamed });
       flash("ok", interpolate(dict.toasts.renamedProfile, { name: renamed }));
     },
-    [inspectedTarget, renameProfile, flash, dict.toasts.renamedProfile]
+    [inspectedTarget, renameProfile, onInvalidateBatchResult, flash, dict.toasts.renamedProfile]
   );
 
   const handleBrowseDrawerWorkDir = useCallback(async () => {
@@ -538,6 +739,13 @@ export function useInspector({
     [inspectedTarget]
   );
 
+  const handleReloadAll = useCallback(() => {
+    if (inspectedTarget) {
+      setAssetsReloadNonce((n) => n + 1);
+    }
+    void loadInspectedFiles(inspectedTarget);
+  }, [inspectedTarget, loadInspectedFiles]);
+
   const drawerFields = {
     open: Boolean(inspectedTarget && inspectedEngine && inspectedProfile),
     engine: inspectedEngine,
@@ -547,6 +755,7 @@ export function useInspector({
     onModeChange: setInspectorMode,
     rawFile,
     onRawFileChange: setRawFile,
+    assetsReloadNonce,
     configDraft,
     configMasked,
     configDirty,
@@ -557,6 +766,18 @@ export function useInspector({
     authDirty,
     authValidation,
     onAuthDraftChange: setAuthDraft,
+    noteDraft,
+    onNoteDraftChange: setNoteDraft,
+    envRowsDraft,
+    onAddEnvRow: handleAddEnvRow,
+    onUpdateEnvRow: handleUpdateEnvRow,
+    onRemoveEnvRow: handleRemoveEnvRow,
+    normalizedExtraEnv,
+    metaDirty,
+    metaError,
+    metaInvalidRowIndex: envErr?.index ?? null,
+    metaInvalidField: envErr?.field ?? null,
+    metaNoteInvalid: noteErr !== null,
     maskSecrets,
     onToggleMaskSecrets: () => setMaskSecrets((v) => !v),
     workDir: drawerWorkDir,
@@ -581,8 +802,9 @@ export function useInspector({
     launchNotice: drawerLaunchNotice,
     onDismissLaunchNotice: () => setDrawerLaunchNotice(null),
     onCommitRename: handleCommitRename,
+    onGuardDiscard: guardDrawerDiscard,
     onChangeSessionPolicy: (policy: SessionPolicy) => void handleSetSessionPolicy(policy),
-    onReloadAll: () => void loadInspectedFiles(inspectedTarget),
+    onReloadAll: handleReloadAll,
     onReloadSingleFile: (which: "config" | "auth") => void reloadSingleFile(which),
     onSaveAll: () => void handleSaveDrawer(),
     onRequestClose: requestCloseDrawer,
@@ -596,6 +818,7 @@ export function useInspector({
     drawerArgs,
     drawerTerminalOverride,
     drawerHasDirty,
+    normalizedExtraEnv,
     setDrawerLaunchNotice,
     guardDrawerDiscard,
     openInspector,

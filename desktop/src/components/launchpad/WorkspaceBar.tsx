@@ -9,6 +9,7 @@ import type {
 import { useI18n } from "../../i18n";
 import { compactPath, engineShortName, folderLeafName } from "../../lib/format";
 import { formatShortcut, workdirPlaceholder } from "../../lib/platform";
+import type { BatchTestSummary } from "../../hooks/useBatchTest";
 import {
   AlertIcon,
   CheckIcon,
@@ -19,6 +20,7 @@ import {
   SearchIcon,
   SlidersIcon,
   TerminalIcon,
+  ZapIcon,
 } from "../ui/Icons";
 
 interface WorkspaceBarProps {
@@ -43,6 +45,14 @@ interface WorkspaceBarProps {
   activeTerminalId: string;
   onSelectTerminal: (terminalId: string) => void;
   onOpenSettings: () => void;
+  canBatchTest?: boolean;
+  batchRunning?: boolean;
+  batchCompleted?: number;
+  batchTotal?: number;
+  batchSummary?: BatchTestSummary;
+  onStartBatchTest?: () => void;
+  onCancelBatchTest?: () => void;
+  onClearBatchTest?: () => void;
 }
 
 export function WorkspaceBar({
@@ -67,6 +77,14 @@ export function WorkspaceBar({
   activeTerminalId,
   onSelectTerminal,
   onOpenSettings,
+  canBatchTest = false,
+  batchRunning = false,
+  batchCompleted = 0,
+  batchTotal = 0,
+  batchSummary,
+  onStartBatchTest,
+  onCancelBatchTest,
+  onClearBatchTest,
 }: WorkspaceBarProps) {
   const { dict, fmt } = useI18n();
   const [termMenuOpen, setTermMenuOpen] = useState(false);
@@ -208,6 +226,60 @@ export function WorkspaceBar({
               <AlertIcon size={12} />
               <span>{fmt(dict.launchpad.cliMissingChip, { cmd: cliCmdName })}</span>
             </button>
+          )}
+
+          {canBatchTest && (
+            <button
+              id="btn-batch-test"
+              type="button"
+              className={`batch-test-btn${batchRunning ? " running" : ""}`}
+              onClick={batchRunning ? onCancelBatchTest : onStartBatchTest}
+            >
+              {batchRunning ? (
+                <span className="spinner spinner-xs" aria-hidden="true" />
+              ) : (
+                <ZapIcon size={12} />
+              )}
+              <span className="tabular">
+                {batchRunning
+                  ? fmt(dict.launchpad.batchTestStop, {
+                      done: batchCompleted,
+                      total: batchTotal,
+                    })
+                  : dict.launchpad.batchTestAll}
+              </span>
+            </button>
+          )}
+
+          {!batchRunning && batchSummary && batchSummary.total > 0 && (
+            <div className="batch-summary-chip tabular" role="status">
+              {batchSummary.ok > 0 && (
+                <span className="batch-summary-seg ok">
+                  {fmt(dict.launchpad.batchSummaryOk, { count: batchSummary.ok })}
+                </span>
+              )}
+              {batchSummary.failed > 0 && (
+                <span className="batch-summary-seg err">
+                  {fmt(dict.launchpad.batchSummaryFailed, { count: batchSummary.failed })}
+                </span>
+              )}
+              {batchSummary.missingKey > 0 && (
+                <span className="batch-summary-seg warn">
+                  {fmt(dict.launchpad.batchSummaryMissing, { count: batchSummary.missingKey })}
+                </span>
+              )}
+              {onClearBatchTest && (
+                <button
+                  type="button"
+                  className="batch-summary-clear"
+                  onClick={onClearBatchTest}
+                  title={dict.launchpad.batchClear}
+                  aria-label={dict.launchpad.batchClear}
+                >
+                  <CloseIcon size={11} />
+                </button>
+              )}
+            </div>
           )}
         </div>
 

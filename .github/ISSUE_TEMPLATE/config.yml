@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Releases & downloads
+    url: https://github.com/lottshin/profile-isolator/releases
+    about: Download the latest builds, check release notes, and verify SHA-256 checksums.
+  - name: Documentation (README)
+    url: https://github.com/lottshin/profile-isolator#readme
+    about: Read installation instructions, CLI isolation paths, and usage notes before opening an issue.

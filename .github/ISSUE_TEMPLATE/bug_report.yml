@@ -1,0 +1,79 @@
+name: Bug report
+description: Report a bug in Profile Isolator or the pi CLI
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux (.AppImage)
+        - Linux (.deb)
+        - Linux (other)
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: Found in Settings -> About or by running `pi --version`.
+      placeholder: e.g. 2.1.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: engine
+    attributes:
+      label: CLI engine
+      options:
+        - Codex
+        - Claude Code
+        - Gemini CLI
+        - OpenCode
+        - Qwen Code
+        - pi CLI
+        - General
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: A clear, brief description of what went wrong.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs actual behavior
+      description: What you expected to happen and what actually happened.
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics / logs
+      description: Paste relevant error output, Diagnostics view output, or `pi doctor` output. Do NOT paste API keys, tokens, proxy passwords, or raw auth files.
+      render: text
+    validations:
+      required: false

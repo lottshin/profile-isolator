@@ -1,11 +1,13 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type {
+  ConfirmOptions,
   ConnectionTestResult,
   EngineInfo,
   PlatformInfo,
   ProfileSummary,
   SessionPolicy,
   TerminalInfo,
+  ToastMessage,
 } from "../../types/api";
 import { useI18n } from "../../i18n";
 import {
@@ -14,6 +16,7 @@ import {
   isPresetActive,
   type ProviderPreset,
 } from "../../lib/parsers";
+import type { EnvErrorField } from "../../lib/validation";
 import { CloseIcon, ZapIcon } from "../ui/Icons";
 import { ClaudeForm } from "./forms/ClaudeForm";
 import { CodexForm } from "./forms/CodexForm";
@@ -25,17 +28,54 @@ import {
 } from "./forms/FormPrimitives";
 import { GeminiForm } from "./forms/GeminiForm";
 import { OpenCodeForm } from "./forms/OpenCodeForm";
+import { ProfileAssetsSection } from "./forms/ProfileAssetsSection";
+import { ProfileMetaSection, type EnvDraftRow } from "./forms/ProfileMetaSection";
 import { QwenForm } from "./forms/QwenForm";
+
+function collectPresetModels(presets: readonly ProviderPreset[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (val?: string) => {
+    const trimmed = val?.trim() ?? "";
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    out.push(trimmed);
+  };
+  for (const p of presets) {
+    push(p.codex?.model);
+    push(p.claude?.model);
+    push(p.claude?.opusModel);
+    push(p.claude?.sonnetModel);
+    push(p.claude?.haikuModel);
+    push(p.gemini?.model);
+    push(p.opencode?.model);
+    push(p.qwen?.model);
+  }
+  return out;
+}
 
 interface VisualConfigFormProps {
   engine: EngineInfo;
   profile: ProfileSummary;
   platform: PlatformInfo;
   sharedHome: string;
+  assetsReloadNonce: number;
   configDraft: string;
+  configDirty: boolean;
   authDraft: string;
   onConfigDraftChange: (next: string) => void;
   onAuthDraftChange: (next: string) => void;
+  onReloadConfig: () => void;
+  noteDraft: string;
+  onNoteDraftChange: (next: string) => void;
+  envRowsDraft: EnvDraftRow[];
+  onAddEnvRow: () => void;
+  onUpdateEnvRow: (id: string, patch: { key?: string; value?: string }) => void;
+  onRemoveEnvRow: (id: string) => void;
+  metaError: string | null;
+  metaInvalidRowIndex: number | null;
+  metaInvalidField: EnvErrorField | null;
+  metaNoteInvalid: boolean;
   workDir: string;
   workDirValid: boolean;
   sharedLaunchpadDir: string;
@@ -56,6 +96,8 @@ interface VisualConfigFormProps {
   onChangeSessionPolicy: (policy: SessionPolicy) => void;
   onSwitchToRawSecondary: () => void;
   onCopyText: (value: string) => void;
+  onFlash: (kind: ToastMessage["kind"], text: string, ms?: number) => void;
+  requestConfirm: (options: ConfirmOptions, onConfirm: () => Promise<void>) => void;
   launchBusy: boolean;
   launchNotice: { kind: "warn" | "error"; text: string } | null;
   onDismissLaunchNotice: () => void;
@@ -64,6 +106,9 @@ interface VisualConfigFormProps {
   connectionTestResult?: ConnectionTestResult | null;
   onTestConnection?: () => void;
   onDismissConnectionTest?: () => void;
+  availableModels?: readonly string[];
+  fetchingModels?: boolean;
+  onFetchModels?: () => void;
 }
 
 export function VisualConfigForm({
@@ -71,10 +116,23 @@ export function VisualConfigForm({
   profile,
   platform,
   sharedHome,
+  assetsReloadNonce,
   configDraft,
+  configDirty,
   authDraft,
   onConfigDraftChange,
   onAuthDraftChange,
+  onReloadConfig,
+  noteDraft,
+  onNoteDraftChange,
+  envRowsDraft,
+  onAddEnvRow,
+  onUpdateEnvRow,
+  onRemoveEnvRow,
+  metaError,
+  metaInvalidRowIndex,
+  metaInvalidField,
+  metaNoteInvalid,
   workDir,
   workDirValid,
   sharedLaunchpadDir,
@@ -95,6 +153,8 @@ export function VisualConfigForm({
   onChangeSessionPolicy,
   onSwitchToRawSecondary,
   onCopyText,
+  onFlash,
+  requestConfirm,
   launchBusy,
   launchNotice,
   onDismissLaunchNotice,
@@ -103,6 +163,9 @@ export function VisualConfigForm({
   connectionTestResult = null,
   onTestConnection,
   onDismissConnectionTest,
+  availableModels = [],
+  fetchingModels = false,
+  onFetchModels,
 }: VisualConfigFormProps) {
   const { dict, fmt } = useI18n();
   const apiKeyInputRef = useRef<HTMLInputElement | null>(null);
@@ -119,6 +182,7 @@ export function VisualConfigForm({
   }, [focusCredentialsSignal, profile.name, engine.key]);
 
   const presets = getPresetsForEngine(engine.key);
+  const presetModels = useMemo(() => collectPresetModels(presets), [presets]);
 
   const handleApplyPreset = (preset: ProviderPreset) => {
     const next = applyPresetToDrafts(engine.key, preset, configDraft, authDraft);
@@ -241,6 +305,11 @@ export function VisualConfigForm({
             onAuthDraftChange={onAuthDraftChange}
             onCopyText={onCopyText}
             apiKeyInputRef={apiKeyInputRef}
+            availableModels={availableModels}
+            presetModels={presetModels}
+            fetchingModels={fetchingModels}
+            onFetchModels={onFetchModels}
+            disabled={busy}
           />
         )}
         {engine.key === "claude" && (
@@ -250,6 +319,11 @@ export function VisualConfigForm({
             onSwitchToRawSecondary={onSwitchToRawSecondary}
             onCopyText={onCopyText}
             apiKeyInputRef={apiKeyInputRef}
+            availableModels={availableModels}
+            presetModels={presetModels}
+            fetchingModels={fetchingModels}
+            onFetchModels={onFetchModels}
+            disabled={busy}
           />
         )}
         {engine.key === "gemini" && (
@@ -262,6 +336,11 @@ export function VisualConfigForm({
             onSwitchToRawSecondary={onSwitchToRawSecondary}
             onCopyText={onCopyText}
             apiKeyInputRef={apiKeyInputRef}
+            availableModels={availableModels}
+            presetModels={presetModels}
+            fetchingModels={fetchingModels}
+            onFetchModels={onFetchModels}
+            disabled={busy}
           />
         )}
         {engine.key === "opencode" && (
@@ -274,6 +353,11 @@ export function VisualConfigForm({
             onSwitchToRawSecondary={onSwitchToRawSecondary}
             onCopyText={onCopyText}
             apiKeyInputRef={apiKeyInputRef}
+            availableModels={availableModels}
+            presetModels={presetModels}
+            fetchingModels={fetchingModels}
+            onFetchModels={onFetchModels}
+            disabled={busy}
           />
         )}
         {engine.key === "qwen" && (
@@ -286,6 +370,11 @@ export function VisualConfigForm({
             onSwitchToRawSecondary={onSwitchToRawSecondary}
             onCopyText={onCopyText}
             apiKeyInputRef={apiKeyInputRef}
+            availableModels={availableModels}
+            presetModels={presetModels}
+            fetchingModels={fetchingModels}
+            onFetchModels={onFetchModels}
+            disabled={busy}
           />
         )}
       </section>
@@ -312,7 +401,22 @@ export function VisualConfigForm({
         launchBusy={launchBusy}
       />
 
-      {/* 4. Sessions & Isolation */}
+      {/* 4. Note & Extra Environment Variables */}
+      <ProfileMetaSection
+        note={noteDraft}
+        onNoteChange={onNoteDraftChange}
+        envRows={envRowsDraft}
+        onAddEnvRow={onAddEnvRow}
+        onUpdateEnvRow={onUpdateEnvRow}
+        onRemoveEnvRow={onRemoveEnvRow}
+        errorMessage={metaError}
+        invalidRowIndex={metaInvalidRowIndex}
+        invalidRowField={metaInvalidField}
+        noteInvalid={metaNoteInvalid}
+        disabled={busy}
+      />
+
+      {/* 5. Sessions & Isolation */}
       <SessionsIsolationSection
         engine={engine}
         profile={profile}
@@ -323,6 +427,19 @@ export function VisualConfigForm({
         sessionPolicyBusy={sessionPolicyBusy}
         onChangeSessionPolicy={onChangeSessionPolicy}
         onCopyText={onCopyText}
+      />
+
+      {/* 6. Global Instructions & MCP Servers */}
+      <ProfileAssetsSection
+        engine={engine}
+        profile={profile}
+        platform={platform}
+        reloadNonce={assetsReloadNonce}
+        configDirty={configDirty}
+        onReloadConfig={onReloadConfig}
+        disabled={busy}
+        onFlash={onFlash}
+        requestConfirm={requestConfirm}
       />
     </div>
   );

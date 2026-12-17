@@ -5,6 +5,7 @@ import {
   type BackupConflictMode,
   type BackupInspectResult,
   type BackupMode,
+  type CliInstallInfo,
   type GlobalSettings,
   type Locale,
   type PlatformInfo,
@@ -117,6 +118,22 @@ export function SettingsView({
   const [unlocking, setUnlocking] = useState(false);
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
+  const [cliInfo, setCliInfo] = useState<CliInstallInfo | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void api
+      .cliInstallInfo()
+      .then((info) => {
+        if (!cancelled) setCliInfo(info);
+      })
+      .catch(() => {
+        if (!cancelled) setCliInfo(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [platform.os]);
 
   useEffect(() => {
     const initial = globalSettings.terminal || "auto";
@@ -668,6 +685,109 @@ export function SettingsView({
                 {inspecting ? dict.settings.backupInspectingBtn : dict.settings.backupImportBtn}
               </span>
             </button>
+          </div>
+        </div>
+      </section>
+
+      {/* CLI Companion (pi) */}
+      <section className="surface-card settings-card cli-companion-card">
+        <div className="settings-row-split">
+          <div className="settings-toggle-copy">
+            <h2 className="card-heading">
+              <TerminalIcon size={15} />
+              <span>{dict.settings.cliTitle}</span>
+              <code className="inline-code-pill mono">{cliInfo?.binaryName ?? "pi"}</code>
+            </h2>
+            <p className="field-hint">{dict.settings.cliDesc}</p>
+          </div>
+
+          {cliInfo && (
+            <span
+              className={`pill-badge ${
+                cliInfo.onPath ? "pill-ok" : cliInfo.bundledPath ? "pill-warn" : ""
+              }`}
+            >
+              {cliInfo.onPath
+                ? dict.settings.cliStatusOnPath
+                : cliInfo.bundledPath
+                  ? dict.settings.cliStatusBundled
+                  : dict.settings.cliStatusNotLinked}
+            </span>
+          )}
+        </div>
+
+        {(cliInfo?.pathLocation || cliInfo?.bundledPath) && (
+          <div className="kv-compact cli-companion-paths">
+            {cliInfo.pathLocation && (
+              <>
+                <span className="kv-k">{dict.settings.cliPathLabel}</span>
+                <span className="kv-v mono" title={cliInfo.pathLocation}>
+                  {cliInfo.pathLocation}
+                </span>
+              </>
+            )}
+            {cliInfo.bundledPath && cliInfo.bundledPath !== cliInfo.pathLocation && (
+              <>
+                <span className="kv-k">{dict.settings.cliBundledLabel}</span>
+                <span className="kv-v mono" title={cliInfo.bundledPath}>
+                  {cliInfo.bundledPath}
+                </span>
+              </>
+            )}
+          </div>
+        )}
+
+        {cliInfo?.installHint && (
+          <div className="cli-companion-block">
+            <span className="field-label">
+              {cliInfo.onPath ? dict.settings.cliReinstallLabel : dict.settings.cliInstallLabel}
+            </span>
+            <div className="cli-cmd-row">
+              <code className="cli-cmd-code mono" title={cliInfo.installHint}>
+                {cliInfo.installHint}
+              </code>
+              <button
+                id="btn-copy-cli-install"
+                type="button"
+                className="btn-icon-ghost cli-cmd-copy"
+                onClick={() => onCopyText(cliInfo.installHint)}
+                title={dict.common.copy}
+                aria-label={dict.common.copy}
+              >
+                <CopyIcon size={13} />
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="cli-companion-block">
+          <span className="field-label">{dict.settings.cliExamplesLabel}</span>
+          <div className="cli-examples-grid">
+            {(
+              [
+                ["pi ls", dict.settings.cliExampleLs],
+                ["pi run codex work", dict.settings.cliExampleRun],
+                [
+                  platform.os === "windows"
+                    ? "pi env codex work | Invoke-Expression"
+                    : 'eval "$(pi env codex work)"',
+                  dict.settings.cliExampleEnv,
+                ],
+                ["pi test codex work", dict.settings.cliExampleTest],
+              ] as const
+            ).map(([cmd, label]) => (
+              <button
+                key={cmd}
+                type="button"
+                className="cli-example-btn"
+                onClick={() => onCopyText(cmd)}
+                title={`${label} — ${dict.common.copy}`}
+              >
+                <span className="cli-example-cmd mono">{cmd}</span>
+                <span className="cli-example-label">{label}</span>
+                <CopyIcon size={12} className="cli-example-copy" />
+              </button>
+            ))}
           </div>
         </div>
       </section>
