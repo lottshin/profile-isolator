@@ -1,5 +1,6 @@
 //! Cache reporting, safe cache cleanup, and `.sandbox-bin` relocation.
 
+pub mod backup;
 pub mod migrate;
 
 use crate::config::paths::{is_within_dir, same_path, PathResolver};

@@ -168,6 +168,67 @@ pub fn summarize_config(engine: &EngineInfo, text: &str) -> ConfigSummary {
     }
 }
 
+fn json_has_non_placeholder_credential(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::String(s) => {
+            let t = s.trim();
+            !t.is_empty() && t != "sk-REPLACE_ME" && !dotenv::is_masked_dotenv_value(t)
+        }
+        serde_json::Value::Object(map) => map.values().any(json_has_non_placeholder_credential),
+        serde_json::Value::Array(arr) => arr.iter().any(json_has_non_placeholder_credential),
+        _ => false,
+    }
+}
+
+fn codex_has_auth(primary_text: &str, secondary: &Path) -> bool {
+    if codex::read_credentials_store(primary_text)
+        .is_some_and(|mode| !mode.eq_ignore_ascii_case("file"))
+    {
+        return true;
+    }
+    fs::read_to_string(secondary)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .is_some_and(|v| json_has_non_placeholder_credential(&v))
+}
+
+fn claude_has_auth(primary_text: &str, secondary: &Path) -> bool {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(primary_text) {
+        if v.get("apiKeyHelper")
+            .and_then(|x| x.as_str())
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            return true;
+        }
+        if let Some(env) = v.get("env").and_then(|e| e.as_object()) {
+            for k in ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"] {
+                if env.get(k).and_then(|x| x.as_str()).is_some_and(|s| {
+                    let t = s.trim();
+                    !t.is_empty() && t != "sk-REPLACE_ME" && !dotenv::is_masked_dotenv_value(t)
+                }) {
+                    return true;
+                }
+            }
+            for k in [
+                "CLAUDE_CODE_USE_BEDROCK",
+                "CLAUDE_CODE_USE_VERTEX",
+                "CLAUDE_CODE_USE_FOUNDRY",
+            ] {
+                if env.get(k).and_then(|x| x.as_str()).is_some_and(|s| {
+                    let t = s.trim();
+                    !t.is_empty() && t != "0" && !t.eq_ignore_ascii_case("false")
+                }) {
+                    return true;
+                }
+            }
+        }
+    }
+    fs::read_to_string(secondary)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .is_some_and(|v| json_has_non_placeholder_credential(&v))
+}
+
 /// Summarize a profile directory using both its primary config, secondary auth/env file,
 /// and any engine-specific OAuth credential files. Returns `(summary, has_auth)`.
 pub fn summarize_profile(engine: &EngineInfo, dir: &Path) -> (ConfigSummary, bool) {
@@ -176,8 +237,14 @@ pub fn summarize_profile(engine: &EngineInfo, dir: &Path) -> (ConfigSummary, boo
     let primary_text = fs::read_to_string(&primary).unwrap_or_default();
 
     match engine.key.as_str() {
-        "codex" => (codex::summarize_codex(&primary_text), secondary.is_file()),
-        "claude" => (claude::summarize_claude(&primary_text), secondary.is_file()),
+        "codex" => (
+            codex::summarize_codex(&primary_text),
+            codex_has_auth(&primary_text, &secondary),
+        ),
+        "claude" => (
+            claude::summarize_claude(&primary_text),
+            claude_has_auth(&primary_text, &secondary),
+        ),
         "gemini" => {
             let env_text = fs::read_to_string(&secondary).unwrap_or_default();
             let has_oauth = join_rel_path(dir, ".gemini/oauth_creds.json").is_file();
@@ -192,7 +259,10 @@ pub fn summarize_profile(engine: &EngineInfo, dir: &Path) -> (ConfigSummary, boo
             let has_oauth = dir.join("oauth_creds.json").is_file();
             qwen::summarize_qwen(&primary_text, &env_text, has_oauth)
         }
-        _ => (claude::summarize_claude(&primary_text), secondary.is_file()),
+        _ => (
+            claude::summarize_claude(&primary_text),
+            claude_has_auth(&primary_text, &secondary),
+        ),
     }
 }
 

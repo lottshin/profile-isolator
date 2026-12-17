@@ -3,17 +3,19 @@
 
 use crate::config::paths::PathResolver;
 use crate::config::{
-    get_profiles_base, load_global_settings, load_settings, set_scrub_conflicting_env,
-    set_terminal_preference,
+    get_profiles_base, load_global_settings, load_settings, set_close_to_tray,
+    set_scrub_conflicting_env, set_terminal_preference,
 };
 use crate::diagnostics::{app_about, doctor_report, isolation_audit};
 use crate::engines::secrets::mask_secret;
 use crate::engines::{engines, get_engine, validate_file};
 use crate::error::AppResult;
 use crate::models::{
-    AppAbout, CacheReport, CliStatus, EngineInfo, FileValidation, GlobalSettings, IsolationAudit,
-    IsolatorSettings, LaunchResult, PlatformInfo, ProfileSummary, TerminalInfo,
+    AppAbout, BackupExportResult, BackupImportResult, BackupInspectResult, CacheReport, CliStatus,
+    ConnectionTestResult, EngineInfo, FileValidation, GlobalSettings, IsolationAudit,
+    IsolatorSettings, LaunchResult, PlatformInfo, ProfileSummary, TerminalInfo, UpdateInfo,
 };
+use crate::network::{check_update, test_connection};
 use crate::platform::cli::all_cli_statuses;
 use crate::platform::opener::{open_path, pick_folder};
 use crate::platform::platform_info;
@@ -25,6 +27,7 @@ use crate::profiles::{
 use crate::sessions::{
     enable_shared_sessions, enable_shared_sessions_all, session_share_status, set_session_policy,
 };
+use crate::storage::backup::{export_backup, import_backup, inspect_backup};
 use crate::storage::migrate::{set_profiles_base, set_profiles_root};
 use crate::storage::{
     cache_report, clean_all_profile_caches, clean_profile_cache, set_sandbox_cache_root,
@@ -93,6 +96,11 @@ pub fn cmd_set_scrub_env(enabled: bool) -> Result<GlobalSettings, String> {
 }
 
 #[tauri::command]
+pub fn cmd_set_close_to_tray(enabled: bool) -> Result<GlobalSettings, String> {
+    set_close_to_tray(enabled).map_err(Into::into)
+}
+
+#[tauri::command]
 pub fn cmd_validate_dir(path: String) -> bool {
     let trimmed = path.trim();
     !trimmed.is_empty() && Path::new(trimmed).is_dir()
@@ -141,40 +149,61 @@ pub fn cmd_shared_home(engine: String) -> Result<String, String> {
 
 #[tauri::command]
 pub async fn cmd_create_profile(
+    app: tauri::AppHandle,
     engine: String,
     name: String,
     from_current: bool,
     force: bool,
 ) -> Result<String, String> {
-    blocking(move || create_profile(&engine, &name, from_current, force)).await
+    let res = blocking(move || create_profile(&engine, &name, from_current, force)).await?;
+    crate::tray::refresh_tray_menu(&app);
+    Ok(res)
 }
 
 #[tauri::command]
-pub async fn cmd_delete_profile(engine: String, name: String) -> Result<(), String> {
-    blocking(move || delete_profile(&engine, &name)).await
+pub async fn cmd_delete_profile(
+    app: tauri::AppHandle,
+    engine: String,
+    name: String,
+) -> Result<(), String> {
+    blocking(move || delete_profile(&engine, &name)).await?;
+    crate::tray::refresh_tray_menu(&app);
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn cmd_copy_profile(
+    app: tauri::AppHandle,
     engine: String,
     source_name: String,
     new_name: Option<String>,
 ) -> Result<String, String> {
-    blocking(move || copy_profile(&engine, &source_name, new_name)).await
+    let res = blocking(move || copy_profile(&engine, &source_name, new_name)).await?;
+    crate::tray::refresh_tray_menu(&app);
+    Ok(res)
 }
 
 #[tauri::command]
 pub async fn cmd_rename_profile(
+    app: tauri::AppHandle,
     engine: String,
     old_name: String,
     new_name: String,
 ) -> Result<String, String> {
-    blocking(move || rename_profile(&engine, &old_name, &new_name)).await
+    let res = blocking(move || rename_profile(&engine, &old_name, &new_name)).await?;
+    crate::tray::refresh_tray_menu(&app);
+    Ok(res)
 }
 
 #[tauri::command]
-pub fn cmd_set_profile_order(engine: String, names: Vec<String>) -> Result<(), String> {
-    set_profile_order(&engine, names).map_err(Into::into)
+pub fn cmd_set_profile_order(
+    app: tauri::AppHandle,
+    engine: String,
+    names: Vec<String>,
+) -> Result<(), String> {
+    set_profile_order(&engine, names).map_err(String::from)?;
+    crate::tray::refresh_tray_menu(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -299,22 +328,89 @@ pub async fn cmd_set_sandbox_cache_root(
 
 #[tauri::command]
 pub async fn cmd_set_profiles_root(
+    app: tauri::AppHandle,
     engine: String,
     new_root: String,
     leave_junction_at_old: bool,
 ) -> Result<serde_json::Value, String> {
-    blocking(move || set_profiles_root(&engine, new_root, leave_junction_at_old)).await
+    let res = blocking(move || set_profiles_root(&engine, new_root, leave_junction_at_old)).await?;
+    crate::tray::refresh_tray_menu(&app);
+    Ok(res)
 }
 
 #[tauri::command]
 pub async fn cmd_set_profiles_base(
+    app: tauri::AppHandle,
     base: String,
     leave_junction_at_old: bool,
 ) -> Result<serde_json::Value, String> {
-    blocking(move || set_profiles_base(base, leave_junction_at_old)).await
+    let res = blocking(move || set_profiles_base(base, leave_junction_at_old)).await?;
+    crate::tray::refresh_tray_menu(&app);
+    Ok(res)
 }
 
 #[tauri::command]
 pub fn cmd_app_about() -> AppAbout {
     app_about()
+}
+
+#[tauri::command]
+pub async fn cmd_test_connection(
+    engine: String,
+    base_url: Option<String>,
+    api_key: Option<String>,
+    model: Option<String>,
+    profile_name: Option<String>,
+    auth_header: Option<String>,
+) -> Result<ConnectionTestResult, String> {
+    blocking(move || {
+        test_connection(
+            &engine,
+            base_url.as_deref(),
+            api_key.as_deref(),
+            model.as_deref(),
+            profile_name.as_deref(),
+            auth_header.as_deref(),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn cmd_check_update() -> Result<UpdateInfo, String> {
+    blocking(check_update).await
+}
+
+#[tauri::command]
+pub async fn cmd_export_backup(
+    path: String,
+    mode: String,
+    passphrase: Option<String>,
+) -> Result<BackupExportResult, String> {
+    blocking(move || export_backup(&path, &mode, passphrase.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn cmd_inspect_backup(
+    path: String,
+    passphrase: Option<String>,
+) -> Result<BackupInspectResult, String> {
+    blocking(move || inspect_backup(&path, passphrase.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn cmd_import_backup(
+    app: tauri::AppHandle,
+    path: String,
+    conflict_mode: String,
+    passphrase: Option<String>,
+) -> Result<BackupImportResult, String> {
+    let res = blocking(move || import_backup(&path, passphrase.as_deref(), &conflict_mode)).await?;
+    crate::tray::refresh_tray_menu(&app);
+    Ok(res)
+}
+
+#[tauri::command]
+pub fn cmd_refresh_tray(app: tauri::AppHandle) {
+    crate::tray::refresh_tray_menu(&app);
 }

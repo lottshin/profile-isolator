@@ -1,6 +1,14 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ENGINE_ORDER, type AppView, type EngineId, type PlatformInfo } from "./types/api";
+import {
+  ENGINE_ORDER,
+  type AppView,
+  type EngineId,
+  type PlatformInfo,
+  type PlatformOs,
+  type UpdateInfo,
+} from "./types/api";
 import { api } from "./lib/api";
+import { formatInvokeError } from "./lib/format";
 import { detectFallbackPlatform } from "./lib/platform";
 import { I18nContext, interpolate, useI18nState } from "./i18n";
 import { useTheme } from "./hooks/useTheme";
@@ -82,6 +90,81 @@ export default function App() {
     refreshEngine: profiles.refreshEngine,
     onResetSharedWorkDir: () => setSharedWorkDirState(""),
   });
+
+  const [closeToTrayOverride, setCloseToTrayOverride] = useState<boolean | null>(null);
+  useEffect(() => {
+    setCloseToTrayOverride(null);
+  }, [sys.globalSettings]);
+
+  const effectiveGlobalSettings = useMemo(
+    () =>
+      closeToTrayOverride === null
+        ? sys.globalSettings
+        : { ...sys.globalSettings, closeToTray: closeToTrayOverride },
+    [sys.globalSettings, closeToTrayOverride]
+  );
+
+  const handleSetCloseToTray = useCallback(
+    async (enabled: boolean) => {
+      try {
+        const updated = await api.setCloseToTray(enabled);
+        setCloseToTrayOverride(updated.closeToTray ?? enabled);
+        flash(
+          "ok",
+          enabled
+            ? dict.settings.closeToTrayEnabledToast
+            : dict.settings.closeToTrayDisabledToast
+        );
+      } catch (err) {
+        flash("error", formatInvokeError(err));
+      }
+    },
+    [flash, dict.settings.closeToTrayEnabledToast, dict.settings.closeToTrayDisabledToast]
+  );
+
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateCheckStatus, setUpdateCheckStatus] = useState<"idle" | "up-to-date" | "error">(
+    "idle"
+  );
+  const [updateCheckError, setUpdateCheckError] = useState<string | null>(null);
+  const checkingUpdateRef = useRef(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void api
+        .checkUpdate()
+        .then((info) => {
+          if (!cancelled) setUpdateInfo(info);
+        })
+        .catch(() => {
+          /* Silent background check: ignore offline/rate-limit errors */
+        });
+    }, 3000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, []);
+
+  const handleCheckUpdate = useCallback(async () => {
+    if (checkingUpdateRef.current) return;
+    checkingUpdateRef.current = true;
+    setCheckingUpdate(true);
+    setUpdateCheckError(null);
+    try {
+      const info = await api.checkUpdate();
+      setUpdateInfo(info);
+      setUpdateCheckStatus(info.hasUpdate ? "idle" : "up-to-date");
+    } catch (err) {
+      setUpdateCheckStatus("error");
+      setUpdateCheckError(formatInvokeError(err));
+    } finally {
+      checkingUpdateRef.current = false;
+      setCheckingUpdate(false);
+    }
+  }, []);
 
   const inspector = useInspector({
     engines: profiles.engines,
@@ -203,6 +286,26 @@ export default function App() {
     if (actions.modalProps.open) setModalMounted(true);
   }, [actions.modalProps.open]);
 
+  const versionBadge = useMemo(() => {
+    const raw = sys.aboutInfo?.version?.trim() ?? "";
+    const m = raw.match(/^v?(\d+)\.(\d+)/);
+    return m ? `v${m[1]}.${m[2]}` : dict.appVersionBadge;
+  }, [sys.aboutInfo?.version, dict.appVersionBadge]);
+
+  const handleSwitchMockOsWithUpdate = useCallback(
+    (os: PlatformOs) => {
+      void Promise.resolve(sys.handleSwitchMockOs(os)).then(() => {
+        void api
+          .checkUpdate()
+          .then((info) => setUpdateInfo(info))
+          .catch(() => {
+            /* ignore */
+          });
+      });
+    },
+    [sys]
+  );
+
   const target = inspector.inspectedTarget;
   const inspectedKey = target ? `${target.engineKey}:${target.name}` : "";
 
@@ -221,7 +324,9 @@ export default function App() {
         onToggleMaximize={winControls.toggleMaximize}
         onCloseWindow={winControls.close}
         isMockMode={api.isMockMode()}
-        onSwitchMockOs={api.isMockMode() ? sys.handleSwitchMockOs : undefined}
+        onSwitchMockOs={api.isMockMode() ? handleSwitchMockOsWithUpdate : undefined}
+        hasUpdate={Boolean(updateInfo?.hasUpdate)}
+        versionBadge={versionBadge}
         drawerOpen={inspector.drawerFields.open}
         overlay={
           <>
@@ -326,12 +431,21 @@ export default function App() {
               theme={theme}
               onThemeChange={setTheme}
               terminals={sys.terminals}
-              globalSettings={sys.globalSettings}
+              globalSettings={effectiveGlobalSettings}
               onSaveTerminal={sys.handleSaveTerminal}
               onToggleScrubEnv={sys.handleSetScrubEnv}
+              onToggleCloseToTray={handleSetCloseToTray}
               aboutInfo={sys.aboutInfo}
               platform={platform}
               onOpenExternal={(url) => void api.openExternalUrl(url)}
+              onCopyText={(val, customToast) => void actions.copyToClipboard(val, customToast)}
+              onFlash={flash}
+              onProfilesImported={() => profiles.refreshAll()}
+              updateInfo={updateInfo}
+              checkingUpdate={checkingUpdate}
+              updateCheckStatus={updateCheckStatus}
+              updateCheckError={updateCheckError}
+              onCheckUpdate={handleCheckUpdate}
             />
           </Suspense>
         )}

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type {
+  ConnectionTestResult,
   EngineInfo,
   FileValidation,
   InspectorMode,
@@ -9,7 +10,18 @@ import type {
   TerminalInfo,
 } from "../../types/api";
 import { useI18n } from "../../i18n";
+import { api } from "../../lib/api";
 import { engineShortName, formatInvokeError } from "../../lib/format";
+import {
+  MASK_PLACEHOLDER,
+  parseClaudeConfig,
+  parseCodexAuth,
+  parseCodexConfig,
+  parseGeminiConfig,
+  parseOpenCodeConfig,
+  parseQwenConfig,
+  safeParseJsonObject,
+} from "../../lib/parsers";
 import { formatShortcut } from "../../lib/platform";
 import { formatProfileNameError, validateProfileName } from "../../lib/validation";
 import {
@@ -73,6 +85,7 @@ interface ProfileInspectorDrawerProps {
   focusRenameSignal: number;
   focusCredentialsSignal: number;
   saving: boolean;
+  filesLoading?: boolean;
   sessionPolicyBusy: boolean;
   launchBusy: boolean;
   busy: boolean;
@@ -91,6 +104,100 @@ interface ProfileInspectorDrawerProps {
   onChangeSessionPolicy: (policy: SessionPolicy) => void;
   onCopyText: (value: string) => void;
   onRequestClose: () => void;
+}
+
+export function buildConnectionTestParams({
+  engineKey,
+  profileName,
+  configDraft,
+  authDraft,
+  configDirty,
+  authDirty,
+}: {
+  engineKey: string;
+  profileName: string;
+  configDraft: string;
+  authDraft: string;
+  configDirty: boolean;
+  authDirty: boolean;
+}): {
+  engine: string;
+  baseUrl: string | null;
+  apiKey: string | null;
+  model: string | null;
+  profileName: string | null;
+  authHeader: "bearer" | "x-api-key" | null;
+} {
+  let baseUrl = "";
+  let apiKey = "";
+  let model = "";
+  let keyDirty = authDirty;
+  let baseUrlDirty = configDirty;
+  let claudeAuthHeader: "bearer" | "x-api-key" | null = null;
+
+  if (engineKey === "codex") {
+    const cfg = parseCodexConfig(configDraft);
+    const auth = parseCodexAuth(authDraft);
+    baseUrl = cfg.baseUrl;
+    model = cfg.model;
+    apiKey = auth.apiKey;
+  } else if (engineKey === "claude") {
+    const cfg = parseClaudeConfig(configDraft);
+    baseUrl = cfg.baseUrl;
+    model = cfg.model || cfg.opusModel || cfg.sonnetModel || cfg.haikuModel;
+    apiKey = cfg.authToken;
+    if (apiKey.trim()) {
+      claudeAuthHeader = "bearer";
+    } else {
+      const raw = safeParseJsonObject(configDraft);
+      const env =
+        raw.env && typeof raw.env === "object" && !Array.isArray(raw.env)
+          ? (raw.env as Record<string, unknown>)
+          : {};
+      if (typeof env.ANTHROPIC_API_KEY === "string" && env.ANTHROPIC_API_KEY.trim()) {
+        apiKey = env.ANTHROPIC_API_KEY;
+        claudeAuthHeader = "x-api-key";
+      }
+    }
+    keyDirty = configDirty;
+  } else if (engineKey === "gemini") {
+    const parsed = parseGeminiConfig(configDraft, authDraft);
+    baseUrl = parsed.baseUrl;
+    model = parsed.model;
+    apiKey = parsed.apiKey;
+    baseUrlDirty = authDirty;
+  } else if (engineKey === "opencode") {
+    const parsed = parseOpenCodeConfig(configDraft, authDraft);
+    const inlineKey = parseOpenCodeConfig(configDraft, "{}").apiKey.trim();
+    baseUrl = parsed.baseUrl;
+    model = parsed.model;
+    apiKey = parsed.apiKey;
+    keyDirty = authDirty || (configDirty && Boolean(inlineKey));
+  } else if (engineKey === "qwen") {
+    const parsed = parseQwenConfig(configDraft, authDraft);
+    baseUrl = parsed.baseUrl;
+    model = parsed.model;
+    apiKey = parsed.apiKey;
+    baseUrlDirty = authDirty;
+  }
+
+  const trimmedBaseUrl = baseUrl.trim();
+  const trimmedKey = apiKey.trim();
+  const trimmedModel = model.trim();
+  const isMasked =
+    trimmedKey.includes(MASK_PLACEHOLDER) ||
+    (trimmedKey.endsWith("...") && trimmedKey.length <= 12);
+  const useSavedKey = !keyDirty || isMasked;
+  const resolvedBaseUrl = trimmedBaseUrl || (baseUrlDirty ? "" : null);
+
+  return {
+    engine: engineKey,
+    baseUrl: resolvedBaseUrl,
+    apiKey: useSavedKey ? null : trimmedKey,
+    model: trimmedModel || null,
+    profileName: useSavedKey ? profileName : null,
+    authHeader: useSavedKey ? null : claudeAuthHeader,
+  };
 }
 
 export function ProfileInspectorDrawer({
@@ -134,6 +241,7 @@ export function ProfileInspectorDrawer({
   focusRenameSignal,
   focusCredentialsSignal,
   saving,
+  filesLoading = false,
   sessionPolicyBusy,
   launchBusy,
   busy,
@@ -158,11 +266,16 @@ export function ProfileInspectorDrawer({
   const [renameValue, setRenameValue] = useState("");
   const [renameSubmitError, setRenameSubmitError] = useState<string | null>(null);
   const [launchMenuOpen, setLaunchMenuOpen] = useState(false);
+  const [testingConnection, setTestingConnection] = useState(false);
+  const [connectionTestResult, setConnectionTestResult] = useState<ConnectionTestResult | null>(
+    null
+  );
 
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const renameSubmittingRef = useRef(false);
   const lastHandledRenameSignalRef = useRef(0);
   const launchMenuRef = useRef<HTMLDivElement | null>(null);
+  const testSeqRef = useRef(0);
 
   useEffect(() => {
     setRenameSubmitError(null);
@@ -179,6 +292,15 @@ export function ProfileInspectorDrawer({
       setRenaming(false);
     }
   }, [open, profile?.name, engine?.key, focusRenameSignal]);
+
+  useEffect(() => {
+    testSeqRef.current += 1;
+    setTestingConnection(false);
+    setConnectionTestResult(null);
+    return () => {
+      testSeqRef.current += 1;
+    };
+  }, [open, profile?.name, engine?.key]);
 
   useEffect(() => {
     if (renaming) {
@@ -261,6 +383,43 @@ export function ProfileInspectorDrawer({
       setRenameSubmitError(formatInvokeError(err));
     } finally {
       renameSubmittingRef.current = false;
+    }
+  };
+
+  const handleTestConnection = async () => {
+    if (testingConnection || saving || filesLoading) return;
+    const seq = ++testSeqRef.current;
+    setTestingConnection(true);
+    setConnectionTestResult(null);
+    try {
+      const payload = buildConnectionTestParams({
+        engineKey: engine.key,
+        profileName: profile.name,
+        configDraft,
+        authDraft,
+        configDirty,
+        authDirty,
+      });
+      const res = await api.testConnection(payload);
+      if (seq === testSeqRef.current) {
+        setConnectionTestResult(res);
+      }
+    } catch (err) {
+      if (seq === testSeqRef.current) {
+        setConnectionTestResult({
+          ok: false,
+          statusCode: null,
+          latencyMs: 0,
+          endpoint: "",
+          message: formatInvokeError(err),
+          modelCount: null,
+          modelFound: null,
+        });
+      }
+    } finally {
+      if (seq === testSeqRef.current) {
+        setTestingConnection(false);
+      }
     }
   };
 
@@ -470,7 +629,11 @@ export function ProfileInspectorDrawer({
               launchBusy={launchBusy}
               launchNotice={launchNotice}
               onDismissLaunchNotice={onDismissLaunchNotice}
-              busy={busy}
+              busy={busy || saving || filesLoading}
+              testingConnection={testingConnection}
+              connectionTestResult={connectionTestResult}
+              onTestConnection={() => void handleTestConnection()}
+              onDismissConnectionTest={() => setConnectionTestResult(null)}
             />
           ) : (
             <RawFilesEditor
@@ -519,7 +682,7 @@ export function ProfileInspectorDrawer({
               type="button"
               className="btn btn-xs btn-ghost"
               onClick={onReloadAll}
-              disabled={saving || launchBusy}
+              disabled={saving || launchBusy || filesLoading}
               title={dict.common.reload}
             >
               <RefreshIcon size={12} />
@@ -533,7 +696,7 @@ export function ProfileInspectorDrawer({
               type="button"
               className="btn btn-soft"
               onClick={onSaveAll}
-              disabled={saving || !hasDirty || hasValidationErr}
+              disabled={saving || filesLoading || !hasDirty || hasValidationErr}
             >
               <SaveIcon size={13} />
               <span>{saving ? dict.common.saving : dict.common.save}</span>
@@ -546,7 +709,7 @@ export function ProfileInspectorDrawer({
                 type="button"
                 className="btn btn-primary split-btn-main"
                 onClick={onLaunchCli}
-                disabled={launchBusy || saving || hasValidationErr}
+                disabled={launchBusy || saving || filesLoading || hasValidationErr}
               >
                 {launchBusy ? (
                   <span className="spinner" aria-hidden="true" />
@@ -567,7 +730,7 @@ export function ProfileInspectorDrawer({
                 aria-expanded={launchMenuOpen}
                 aria-label={dict.inspector.launchMoreOptions}
                 title={dict.inspector.launchMoreOptions}
-                disabled={launchBusy || saving || hasValidationErr}
+                disabled={launchBusy || saving || filesLoading || hasValidationErr}
                 onClick={() => setLaunchMenuOpen((v) => !v)}
               >
                 <ChevronDownIcon size={13} />

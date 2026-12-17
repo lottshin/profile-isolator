@@ -76,6 +76,8 @@ pub struct GlobalSettings {
     pub custom_terminal_cmd: Option<String>,
     #[serde(default = "default_true")]
     pub scrub_conflicting_env: bool,
+    #[serde(default)]
+    pub close_to_tray: bool,
 }
 
 impl Default for GlobalSettings {
@@ -85,6 +87,7 @@ impl Default for GlobalSettings {
             terminal: None,
             custom_terminal_cmd: None,
             scrub_conflicting_env: true,
+            close_to_tray: false,
         }
     }
 }
@@ -215,4 +218,66 @@ pub struct IsolationAudit {
     pub scrub_enabled: bool,
     pub conflicting_env_vars: Vec<ConflictingEnvVar>,
     pub findings: Vec<IsolationFinding>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionTestResult {
+    pub ok: bool,
+    pub status_code: Option<u16>,
+    pub latency_ms: u64,
+    pub endpoint: String,
+    pub message: String,
+    pub model_count: Option<usize>,
+    pub model_found: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub release_url: String,
+    pub published_at: Option<String>,
+    pub upgrade_command: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupConflict {
+    pub engine: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupExportResult {
+    pub path: String,
+    pub mode: String, // "redacted" | "encrypted"
+    pub profile_count: usize,
+    pub engine_counts: std::collections::HashMap<String, usize>,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupInspectResult {
+    pub path: String,
+    pub mode: String, // "redacted" | "encrypted"
+    pub needs_passphrase: bool,
+    pub exported_at: Option<String>,
+    pub app_version: Option<String>,
+    pub profile_count: usize,
+    pub engine_counts: std::collections::HashMap<String, usize>,
+    pub conflicts: Vec<BackupConflict>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupImportResult {
+    pub imported: usize,
+    pub overwritten: usize,
+    pub skipped: usize,
+    pub engine_counts: std::collections::HashMap<String, usize>,
 }

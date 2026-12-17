@@ -76,6 +76,17 @@ pub fn set_scrub_conflicting_env_with(
     Ok(g)
 }
 
+pub fn set_close_to_tray(enabled: bool) -> AppResult<GlobalSettings> {
+    set_close_to_tray_with(&PathResolver::system(), enabled)
+}
+
+pub fn set_close_to_tray_with(resolver: &PathResolver, enabled: bool) -> AppResult<GlobalSettings> {
+    let mut g = load_global_settings_with(resolver).unwrap_or_default();
+    g.close_to_tray = enabled;
+    save_global_settings_with(resolver, g.clone())?;
+    Ok(g)
+}
+
 pub fn load_settings(engine_key: &str) -> AppResult<IsolatorSettings> {
     load_settings_with(&PathResolver::system(), engine_key)
 }
@@ -138,6 +149,7 @@ mod tests {
                 terminal: None,
                 custom_terminal_cmd: None,
                 scrub_conflicting_env: true,
+                close_to_tray: false,
             },
         )
         .unwrap();
@@ -156,6 +168,7 @@ mod tests {
             Some("kitty --directory {cwd}")
         );
         assert!(updated.scrub_conflicting_env);
+        assert!(!updated.close_to_tray);
 
         let reloaded = load_global_settings_with(&resolver).unwrap();
         assert_eq!(reloaded, updated);
@@ -189,5 +202,33 @@ mod tests {
 
         let enabled = set_scrub_conflicting_env_with(&resolver, true).unwrap();
         assert!(enabled.scrub_conflicting_env);
+    }
+
+    #[test]
+    fn close_to_tray_defaults_false_for_legacy_global_json_and_persists_toggle() {
+        let tmp = TempDir::new("settings-tray");
+        let resolver = PathResolver::with_home(tmp.path().to_path_buf());
+
+        // Missing file -> defaults to false
+        let initial = load_global_settings_with(&resolver).unwrap();
+        assert!(!initial.close_to_tray);
+
+        // Legacy global.json without closeToTray -> defaults to false
+        let path = resolver.global_settings_path();
+        write_file_atomic(&path, b"{\"terminal\":\"wezterm\"}\n", false).unwrap();
+        let legacy = load_global_settings_with(&resolver).unwrap();
+        assert!(!legacy.close_to_tray);
+        assert_eq!(legacy.terminal.as_deref(), Some("wezterm"));
+
+        // Toggle on & persist
+        let enabled = set_close_to_tray_with(&resolver, true).unwrap();
+        assert!(enabled.close_to_tray);
+        assert_eq!(enabled.terminal.as_deref(), Some("wezterm"));
+        assert!(load_global_settings_with(&resolver).unwrap().close_to_tray);
+
+        // Toggle back off
+        let disabled = set_close_to_tray_with(&resolver, false).unwrap();
+        assert!(!disabled.close_to_tray);
+        assert!(!load_global_settings_with(&resolver).unwrap().close_to_tray);
     }
 }

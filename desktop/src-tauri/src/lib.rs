@@ -6,16 +6,18 @@ pub mod diagnostics;
 pub mod engines;
 pub mod error;
 pub mod models;
+pub mod network;
 pub mod platform;
 pub mod profiles;
 pub mod sessions;
 pub mod storage;
+pub mod tray;
 
 #[cfg(test)]
 pub(crate) mod test_support;
 
 use commands::*;
-use tauri::{WebviewUrl, WebviewWindowBuilder};
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -30,6 +32,7 @@ pub fn run() {
             cmd_get_global_settings,
             cmd_set_terminal_preference,
             cmd_set_scrub_env,
+            cmd_set_close_to_tray,
             cmd_validate_dir,
             cmd_validate_file,
             cmd_list_profiles,
@@ -61,7 +64,13 @@ pub fn run() {
             cmd_set_sandbox_cache_root,
             cmd_set_profiles_root,
             cmd_set_profiles_base,
-            cmd_app_about
+            cmd_app_about,
+            cmd_test_connection,
+            cmd_check_update,
+            cmd_export_backup,
+            cmd_inspect_backup,
+            cmd_import_backup,
+            cmd_refresh_tray
         ])
         .setup(|app| {
             let mut builder =
@@ -88,6 +97,8 @@ pub fn run() {
 
             builder.build()?;
 
+            let _ = tray::init_tray(app.handle());
+
             // Warm CLI discovery cache in background so initial Launch and badges are instant
             std::thread::spawn(|| {
                 platform::cli::warm_cli_cache();
@@ -95,6 +106,29 @@ pub fn run() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main"
+                    && window.app_handle().tray_by_id(tray::TRAY_ID).is_some()
+                    && config::load_global_settings().is_ok_and(|g| g.close_to_tray)
+                {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } = event
+            {
+                tray::show_main_window(app_handle);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app_handle, event);
+        });
 }

@@ -147,6 +147,74 @@ jobs:
           if not os.path.isfile(ico_path) or os.path.getsize(ico_path) == 0:
               fail(f"Missing or empty icon file: {ico_path}")
           print(f"OK: {ico_path} ({os.path.getsize(ico_path)} bytes)")
+
+          # 4. Verify PNG helper for tray template and macOS 26 layered icon assets
+          def verify_png(path: str, expected_w: int, expected_h: int, require_rgba: bool = False) -> None:
+              if not os.path.isfile(path):
+                  fail(f"Missing PNG asset: {path}")
+              with open(path, "rb") as f:
+                  data = f.read()
+              if len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n":
+                  fail(f"{path} is not a valid PNG file")
+              p = 8
+              w = h = color_type = None
+              iend = False
+              while p < len(data):
+                  if p + 12 > len(data):
+                      fail(f"{path} has truncated PNG chunk header at offset {p}")
+                  ln, ct = struct.unpack(">I4s", data[p : p + 8])
+                  end = p + 8 + ln
+                  if end + 4 > len(data):
+                      fail(f"{path} has truncated PNG chunk {ct!r} at offset {p}")
+                  if ct == b"IHDR":
+                      if ln != 13:
+                          fail(f"{path} has invalid IHDR length {ln}")
+                      w, h, _bd, color_type = struct.unpack(">IIBB", data[p + 8 : p + 18])
+                  elif ct == b"IEND":
+                      iend = True
+                      break
+                  p = end + 4
+              if not iend or w is None or h is None:
+                  fail(f"{path} is missing IHDR or IEND chunk")
+              if (w, h) != (expected_w, expected_h):
+                  fail(f"{path} dimensions must be {expected_w}x{expected_h}, got {w}x{h}")
+              if require_rgba and color_type != 6:
+                  fail(f"{path} must be RGBA PNG (color_type=6), got {color_type}")
+              print(f"OK: {path} ({w}x{h}, color_type={color_type}, {len(data)} bytes)")
+
+          verify_png("desktop/src-tauri/icons/tray-template.png", 44, 44, require_rgba=True)
+
+          # 5. Verify macOS 26 AppIcon.icon/icon.json and referenced layer PNGs
+          import json
+          icon_dir = "desktop/src-tauri/icons/AppIcon.icon"
+          icon_json_path = os.path.join(icon_dir, "icon.json")
+          if not os.path.isfile(icon_json_path):
+              fail(f"Missing macOS 26 icon manifest: {icon_json_path}")
+          try:
+              with open(icon_json_path, "r", encoding="utf-8") as f:
+                  icon_doc = json.load(f)
+          except Exception as exc:
+              fail(f"{icon_json_path} is not valid JSON: {exc}")
+          groups = icon_doc.get("groups")
+          if not isinstance(groups, list) or not groups:
+              fail(f"{icon_json_path} must contain a non-empty 'groups' array")
+          layer_count = 0
+          for gi, group in enumerate(groups):
+              layers = group.get("layers") if isinstance(group, dict) else None
+              if not isinstance(layers, list) or not layers:
+                  fail(f"{icon_json_path} groups[{gi}] must contain a non-empty 'layers' array")
+              for li, layer in enumerate(layers):
+                  if not isinstance(layer, dict):
+                      fail(f"{icon_json_path} groups[{gi}].layers[{li}] must be an object")
+                  for req in ("blend-mode", "glass", "hidden", "image-name", "name", "position"):
+                      if req not in layer:
+                          fail(f"{icon_json_path} groups[{gi}].layers[{li}] missing required key '{req}'")
+                  img_name = layer["image-name"]
+                  if not isinstance(img_name, str) or not img_name.endswith(".png") or "/" in img_name:
+                      fail(f"{icon_json_path} has invalid image-name: {img_name!r}")
+                  verify_png(os.path.join(icon_dir, "Assets", img_name), 1024, 1024, require_rgba=True)
+                  layer_count += 1
+          print(f"OK: {icon_json_path} ({layer_count} verified layer PNGs)")
           PY
 
       - name: Install frontend dependencies
@@ -300,6 +368,7 @@ jobs:
           TAURI_BUNDLER_DMG_IGNORE_CI: "true"
         run: |
           set -euo pipefail
+          bash ../scripts/build-macos-icon.sh
           max_attempts=3
           for attempt in $(seq 1 "${max_attempts}"); do
             echo "=== macOS DMG build attempt ${attempt}/${max_attempts} (${TARGET}) ==="
@@ -314,7 +383,8 @@ jobs:
             rm -f "src-tauri/target/${TARGET}/release/bundle/macos"/rw.*.dmg \
                   "src-tauri/target/${TARGET}/release/bundle/dmg"/rw.*.dmg
 
-            if npm run tauri build -- --target "${TARGET}" --bundles dmg; then
+            if npm run tauri build -- --target "${TARGET}" --bundles dmg \
+              --config '{"bundle":{"icon":["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico","icons/Assets.car"]}}'; then
               exit 0
             else
               status=$?

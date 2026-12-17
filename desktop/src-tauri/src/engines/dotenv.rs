@@ -370,6 +370,180 @@ pub fn find_dotenv_masked_overwrite(existing: &str, incoming: &str) -> Option<St
     None
 }
 
+/// Returns `true` when `val` matches the `<4 chars>...` (or bullet) masked placeholder shape.
+pub fn is_masked_dotenv_value(val: &str) -> bool {
+    let trimmed = val.trim();
+    (trimmed.ends_with("...") && trimmed.chars().count() == 7) || trimmed.contains("••••••••")
+}
+
+/// Returns `true` if `.env` content contains any secret key set to a masked placeholder.
+pub fn has_masked_dotenv_secret(text: &str) -> bool {
+    parse_dotenv(text)
+        .iter()
+        .any(|(k, v)| is_secret_env_key(k) && is_masked_dotenv_value(v))
+}
+
+/// Returns `true` if `.env` content contains any secret key set to a non-empty, unmasked value.
+pub fn has_real_dotenv_secret(text: &str) -> bool {
+    parse_dotenv(text).iter().any(|(k, v)| {
+        let trimmed = v.trim();
+        is_secret_env_key(k) && !trimmed.is_empty() && !is_masked_dotenv_value(trimmed)
+    })
+}
+
+fn format_dotenv_value(val: &str) -> String {
+    if val.is_empty() {
+        return String::new();
+    }
+    if val
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, '#' | '"' | '\'' | '\\'))
+    {
+        let escaped = val
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r")
+            .replace('\t', "\\t");
+        format!("\"{escaped}\"")
+    } else {
+        val.to_string()
+    }
+}
+
+fn rewrite_dotenv_secret_line(
+    line: &str,
+    existing_real: Option<&HashMap<String, String>>,
+    seen_keys: Option<&mut std::collections::HashSet<String>>,
+) -> String {
+    let trimmed = line.trim_start();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return line.to_string();
+    }
+    let leading_len = line.len() - trimmed.len();
+    let after_export = strip_export_prefix(trimmed);
+    let export_len = trimmed.len() - after_export.len();
+
+    let Some(eq_idx) = after_export.find('=') else {
+        return line.to_string();
+    };
+    let key = after_export[..eq_idx].trim();
+    if !is_valid_env_key(key) || !is_secret_env_key(key) {
+        return line.to_string();
+    }
+
+    if let Some(seen) = seen_keys {
+        seen.insert(key.to_string());
+    }
+
+    let prefix_up_to_eq = &line[..leading_len + export_len + eq_idx + 1];
+    let raw_val = &after_export[eq_idx + 1..];
+    let val_ws_len = raw_val.len() - raw_val.trim_start().len();
+    let val_ws = &raw_val[..val_ws_len];
+    let parsed_val = parse_env_value(raw_val.trim());
+
+    let incoming_is_real =
+        !parsed_val.trim().is_empty() && !is_masked_dotenv_value(parsed_val.trim());
+    if incoming_is_real {
+        return line.to_string();
+    }
+
+    if let Some(real_val) = existing_real.and_then(|m| m.get(key)) {
+        return format!("{prefix_up_to_eq}{val_ws}{}", format_dotenv_value(real_val));
+    }
+
+    if is_masked_dotenv_value(&parsed_val) {
+        return prefix_up_to_eq.to_string();
+    }
+
+    line.to_string()
+}
+
+/// Clear masked secret placeholders (`<4 chars>...` / `••••••••`) in `.env` text to empty values
+/// (`KEY=`) while preserving comments, blank lines, and non-secret variables.
+pub fn strip_masked_dotenv_secrets(text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    let mut out = String::with_capacity(text.len());
+    for chunk in text.split_inclusive('\n') {
+        let (line_body, newline) = if let Some(s) = chunk.strip_suffix("\r\n") {
+            (s, "\r\n")
+        } else if let Some(s) = chunk.strip_suffix('\n') {
+            (s, "\n")
+        } else {
+            (chunk, "")
+        };
+        out.push_str(&rewrite_dotenv_secret_line(line_body, None, None));
+        out.push_str(newline);
+    }
+    out
+}
+
+/// Merge `incoming` redacted `.env` content with `existing` `.env` content, updating non-secret
+/// assignments (such as `GOOGLE_GEMINI_BASE_URL` or `OPENAI_BASE_URL`) while preserving all real
+/// secret values from `existing` (including rotated keys and sibling secret variables).
+pub fn merge_dotenv_preserving_secrets(existing: &str, incoming: &str) -> String {
+    let mut existing_order: Vec<String> = Vec::new();
+    let mut existing_real: HashMap<String, String> = HashMap::new();
+    for raw_line in existing.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let body = strip_export_prefix(trimmed);
+        let Some((raw_key, raw_val)) = body.split_once('=') else {
+            continue;
+        };
+        let key = raw_key.trim();
+        if !is_valid_env_key(key) || !is_secret_env_key(key) {
+            continue;
+        }
+        let val = parse_env_value(raw_val.trim());
+        if !val.trim().is_empty() && !is_masked_dotenv_value(val.trim()) {
+            if !existing_real.contains_key(key) {
+                existing_order.push(key.to_string());
+            }
+            existing_real.insert(key.to_string(), val);
+        }
+    }
+
+    if existing_real.is_empty() {
+        return strip_masked_dotenv_secrets(incoming);
+    }
+
+    let mut seen_keys = std::collections::HashSet::new();
+    let mut out = String::with_capacity(incoming.len() + 64);
+    for chunk in incoming.split_inclusive('\n') {
+        let (line_body, newline) = if let Some(s) = chunk.strip_suffix("\r\n") {
+            (s, "\r\n")
+        } else if let Some(s) = chunk.strip_suffix('\n') {
+            (s, "\n")
+        } else {
+            (chunk, "")
+        };
+        out.push_str(&rewrite_dotenv_secret_line(
+            line_body,
+            Some(&existing_real),
+            Some(&mut seen_keys),
+        ));
+        out.push_str(newline);
+    }
+
+    for key in existing_order {
+        if !seen_keys.contains(&key) {
+            if let Some(val) = existing_real.get(&key) {
+                if !out.is_empty() && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+                out.push_str(&format!("{key}={}\n", format_dotenv_value(val)));
+            }
+        }
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -462,5 +636,30 @@ EMPTY_VAR=
 
         let cleared = "GEMINI_API_KEY=\n";
         assert!(find_dotenv_masked_overwrite(existing, cleared).is_none());
+    }
+
+    #[test]
+    fn strips_and_merges_masked_dotenv_secrets_while_updating_base_url() {
+        let incoming = "GEMINI_API_KEY=AIza...\nGOOGLE_GEMINI_BASE_URL=https://new-proxy.gem.dev\n";
+        assert_eq!(
+            strip_masked_dotenv_secrets(incoming),
+            "GEMINI_API_KEY=\nGOOGLE_GEMINI_BASE_URL=https://new-proxy.gem.dev\n"
+        );
+
+        let existing =
+            "GEMINI_API_KEY=GOOGNewRotated999999\nGOOGLE_GEMINI_BASE_URL=https://old-proxy.gem.dev\n";
+        assert_eq!(
+            merge_dotenv_preserving_secrets(existing, incoming),
+            "GEMINI_API_KEY=GOOGNewRotated999999\nGOOGLE_GEMINI_BASE_URL=https://new-proxy.gem.dev\n"
+        );
+
+        let existing_qwen =
+            "OPENAI_API_KEY=sk-qwen-real-888\nOPENAI_BASE_URL=https://old.qwen.dev/v1\n";
+        let incoming_qwen = "DASHSCOPE_API_KEY=sk-d...\nOPENAI_BASE_URL=https://new.qwen.dev/v1\n";
+        let merged_qwen = merge_dotenv_preserving_secrets(existing_qwen, incoming_qwen);
+        assert_eq!(
+            merged_qwen,
+            "DASHSCOPE_API_KEY=\nOPENAI_BASE_URL=https://new.qwen.dev/v1\nOPENAI_API_KEY=sk-qwen-real-888\n"
+        );
     }
 }

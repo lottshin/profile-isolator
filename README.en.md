@@ -63,8 +63,9 @@ Running multiple AI coding CLIs or API providers in parallel breaks down quickly
   - **Cross-CLI search** (`⌘K` / `Ctrl+K`) filters the active CLI and surfaces clickable `"Also matched in: …"` jump chips when matches exist in other CLIs; drag-handle reordering, interactive card WorkDir chips, clickable `Needs setup` chips, and edge-aware card `⋯` menus with **Open isolated terminal** & **Copy env command**
 - **Right Slide-Over Inspector Drawer**:
   - Click any card to open a **Visual Setup** sheet tailored to all 5 CLIs: **Presets** (auto-highlighting the active preset while preserving your API key), **Base URL & Model**, inline **API Key** (reveal/copy, Qwen `DASHSCOPE_API_KEY` / `OPENAI_API_KEY` switcher, Codex `cli_auth_credentials_store = "file"` toggle), **Working Directory & CLI Arguments**, **Terminal Override**, and segmented **Session Policy** controls
-  - Sticky footer **Launch split-button** (`Launch ⌘↵` + dropdown for **Open isolated terminal** and OS-aware **Copy env command** with env scrubbing and all 5 OpenCode XDG/config vars)
+  - Sticky footer **Launch split-button** (`Launch ⌘↵` + dropdown for **Open isolated terminal** and OS-aware **Copy env command** with env scrubbing and all 5 OpenCode XDG/config vars), plus a built-in **Connection test** to verify the active endpoint and credentials
   - Switch to **Raw Files** for live-validated **TOML / JSON / JSONC / `.env`** editing with secret masking & masked-overwrite guards, live profile name validation, unsaved-changes confirmation dialogs, **atomic writes** (temp file + `fsync` + Unix `0600` secret permissions) on `⌘S` / `Ctrl+S`, and `⌘↵` / `Ctrl+↵` launch
+- **System tray quick-launch**: open the main window or launch saved profiles directly from the system tray / macOS menu bar (with an optional minimize-to-tray-on-close setting)
 - **Multi-OS terminal detection & multi-env injection**:
   - **Windows**: Windows Terminal, PowerShell 7 (`pwsh`), Windows PowerShell, Command Prompt
   - **macOS**: iTerm2, Ghostty, Warp (unique per-launch config to prevent concurrent overwrites), Kitty, Alacritty, WezTerm, Terminal.app
@@ -73,7 +74,7 @@ Running multiple AI coding CLIs or API providers in parallel breaks down quickly
 - **Dedicated views**:
   - **Sessions & Storage**: active CLIs with profiles first (empty CLIs collapse cleanly), one-click Share All Sessions, per-profile or bulk cache cleanup (including OpenCode `cache/`), Codex `.sandbox-bin` relocation, and unified multi-CLI storage root migration with live target folder preview
   - **Diagnostics**: **Isolation Health** audit card (detects host conflicting env var names without exposing values, Codex keyring mode, cross-volume session links, project-dir overrides, and missing `.gitignore`), parallel timeout-bounded CLI binary & version checks, detected terminals, and copyable Doctor reports
-  - **Settings**: **Light / Dark** theme selector, language switcher, **Isolation** env-scrubbing toggle, default terminal preferences, and app info
+  - **Settings**: **Light / Dark** theme selector, language switcher, **Isolation** env-scrubbing toggle, **minimize to tray on close**, default terminal preferences, **Backup & Migration** (redacted template or AES-256-GCM passphrase-encrypted export/import with skip/overwrite conflict handling), **update check**, and app info
 - **Light / Dark theme & language toggle**: follows your OS appearance automatically on first launch, with a quick `Light ↔ Dark` toggle and `EN / 中文` switcher in the left rail footer
 
 ## Download
@@ -93,6 +94,15 @@ Prebuilt native bundles are published on [GitHub Releases](https://github.com/lo
 
 ### Platform Notes
 
+- **Windows (Scoop)**: verifies SHA-256, shims `ProfileIsolator.exe`, and adds a Start Menu shortcut:
+  ```powershell
+  # Install
+  scoop bucket add lottshin https://github.com/lottshin/scoop-bucket
+  scoop install lottshin/profile-isolator
+
+  # Upgrade
+  scoop update; scoop update profile-isolator
+  ```
 - **macOS (Homebrew, recommended)**: auto-detects Apple Silicon / Intel, verifies SHA-256, and clears macOS `com.apple.quarantine` via `postflight_steps` (community builds are not Apple-notarized):
   ```bash
   # Install

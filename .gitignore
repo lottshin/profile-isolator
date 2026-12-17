@@ -87,3 +87,6 @@ dist-stage/
 _verify*/
 _ci_art*/
 RELEASE_NOTES_v*.md
+
+# Generated macOS 26+ icon asset catalog (built via scripts/build-macos-icon.sh)
+/desktop/src-tauri/icons/Assets.car

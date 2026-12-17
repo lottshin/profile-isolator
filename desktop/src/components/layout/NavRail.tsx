@@ -20,6 +20,8 @@ interface NavRailProps {
   onToggleTheme: () => void;
   isMockMode: boolean;
   onSwitchMockOs?: (os: PlatformOs) => void;
+  hasUpdate?: boolean;
+  versionBadge?: string;
 }
 
 export function NavRail({
@@ -31,6 +33,8 @@ export function NavRail({
   onToggleTheme,
   isMockMode,
   onSwitchMockOs,
+  hasUpdate = false,
+  versionBadge,
 }: NavRailProps) {
   const { locale, toggleLocale, dict } = useI18n();
 
@@ -39,6 +43,7 @@ export function NavRail({
     label: string;
     icon: typeof LaunchpadIcon;
     badge?: number;
+    dot?: boolean;
   }> = [
     {
       id: "launchpad",
@@ -60,6 +65,7 @@ export function NavRail({
       id: "settings",
       label: dict.nav.settings,
       icon: SlidersIcon,
+      dot: hasUpdate,
     },
   ];
 
@@ -81,7 +87,7 @@ export function NavRail({
         <div className="nav-brand-copy">
           <span className="nav-brand-name">{dict.appName}</span>
         </div>
-        <span className="nav-version-pill">{dict.appVersionBadge}</span>
+        <span className="nav-version-pill">{versionBadge || dict.appVersionBadge}</span>
       </div>
 
       <nav className="nav-menu" aria-label="Views">
@@ -101,6 +107,13 @@ export function NavRail({
                 <Icon size={16} />
               </span>
               <span className="nav-item-label">{item.label}</span>
+              {item.dot && (
+                <span
+                  className="nav-update-dot"
+                  aria-label={dict.nav.updateAvailable}
+                  title={dict.nav.updateAvailable}
+                />
+              )}
               {item.badge !== undefined && (
                 <span className="nav-item-badge tabular">{item.badge}</span>
               )}

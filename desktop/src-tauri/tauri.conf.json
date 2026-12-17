@@ -62,7 +62,10 @@
     "linux": {
       "deb": {
         "section": "devel",
-        "priority": "optional"
+        "priority": "optional",
+        "recommends": [
+          "libayatana-appindicator3-1 | libappindicator3-1"
+        ]
       },
       "appimage": {
         "bundleMediaFramework": false

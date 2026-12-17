@@ -74,6 +74,7 @@ export function useInspector({
   const [drawerArgsSaved, setDrawerArgsSaved] = useState("");
   const [drawerTerminalOverride, setDrawerTerminalOverride] = useState("");
   const [drawerSaving, setDrawerSaving] = useState(false);
+  const [filesLoading, setFilesLoading] = useState(false);
   const [sessionPolicyBusy, setSessionPolicyBusy] = useState(false);
   const [drawerLaunchNotice, setDrawerLaunchNotice] = useState<{
     kind: "warn" | "error";
@@ -113,15 +114,17 @@ export function useInspector({
   const loadInspectedFiles = useCallback(
     async (target: ProfileTarget | null) => {
       const seq = ++fileLoadSeqRef.current;
+      setConfigSaved("");
+      setConfigDraft("");
+      setConfigMasked("");
+      setAuthSaved("");
+      setAuthDraft("");
+      setAuthMasked("");
+      setConfigValidation(null);
+      setAuthValidation(null);
+
       if (!target) {
-        setConfigSaved("");
-        setConfigDraft("");
-        setConfigMasked("");
-        setAuthSaved("");
-        setAuthDraft("");
-        setAuthMasked("");
-        setConfigValidation(null);
-        setAuthValidation(null);
+        setFilesLoading(false);
         setDrawerWorkDir("");
         setDrawerWorkDirSaved("");
         setDrawerWorkDirValid(true);
@@ -144,6 +147,7 @@ export function useInspector({
       setDrawerArgsSaved(args);
       setDrawerTerminalOverride("");
       setDrawerLaunchNotice(null);
+      setFilesLoading(true);
 
       try {
         const [cfg, auth] = await Promise.all([
@@ -160,6 +164,7 @@ export function useInspector({
         const cfgHasSecrets = fileCanContainSecrets(target.engineKey, "config");
         setConfigMasked(cfgHasSecrets ? maskSecretTextLocal(target.engineKey, cfg) : cfg);
         setAuthMasked(maskSecretTextLocal(target.engineKey, auth));
+        setFilesLoading(false);
 
         const [maskedCfg, maskedAuth] = await Promise.all([
           cfgHasSecrets ? api.maskSecret(target.engineKey, cfg) : Promise.resolve(cfg),
@@ -170,6 +175,7 @@ export function useInspector({
         setAuthMasked(maskedAuth);
       } catch (err) {
         if (seq === fileLoadSeqRef.current) {
+          setFilesLoading(false);
           flash("error", formatInvokeError(err));
         }
       }
@@ -189,7 +195,7 @@ export function useInspector({
 
   // Live validation & secret masking for configDraft
   useEffect(() => {
-    if (!inspectedTarget) return;
+    if (!inspectedTarget || filesLoading) return;
     const engKey = inspectedTarget.engineKey;
     const cfgHasSecrets = fileCanContainSecrets(engKey, "config");
     let active = true;
@@ -211,11 +217,11 @@ export function useInspector({
       active = false;
       window.clearTimeout(timer);
     };
-  }, [inspectedTarget, configDraft]);
+  }, [inspectedTarget, filesLoading, configDraft]);
 
   // Live validation & secret masking for authDraft
   useEffect(() => {
-    if (!inspectedTarget) return;
+    if (!inspectedTarget || filesLoading) return;
     const engKey = inspectedTarget.engineKey;
     let active = true;
     setAuthValidation(validateFileLocal(engKey, "auth", authDraft));
@@ -232,7 +238,7 @@ export function useInspector({
       active = false;
       window.clearTimeout(timer);
     };
-  }, [inspectedTarget, authDraft]);
+  }, [inspectedTarget, filesLoading, authDraft]);
 
   const reloadSingleFile = useCallback(
     async (which: "config" | "auth") => {
@@ -570,6 +576,7 @@ export function useInspector({
     focusRenameSignal,
     focusCredentialsSignal,
     saving: drawerSaving,
+    filesLoading,
     sessionPolicyBusy,
     launchNotice: drawerLaunchNotice,
     onDismissLaunchNotice: () => setDrawerLaunchNotice(null),

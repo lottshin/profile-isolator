@@ -55,15 +55,13 @@ pub fn summarize_qwen(
         host
     };
 
-    let has_env_key = env_map
-        .get("OPENAI_API_KEY")
-        .is_some_and(|v| !v.trim().is_empty())
-        || env_map
-            .get("DASHSCOPE_API_KEY")
-            .is_some_and(|v| !v.trim().is_empty())
-        || env_map
-            .get("QWEN_API_KEY")
-            .is_some_and(|v| !v.trim().is_empty());
+    let is_real = |v: &String| {
+        let t = v.trim();
+        !t.is_empty() && !super::dotenv::is_masked_dotenv_value(t)
+    };
+    let has_env_key = env_map.get("OPENAI_API_KEY").is_some_and(is_real)
+        || env_map.get("DASHSCOPE_API_KEY").is_some_and(is_real)
+        || env_map.get("QWEN_API_KEY").is_some_and(is_real);
     let has_auth = has_oauth || has_env_key;
 
     (

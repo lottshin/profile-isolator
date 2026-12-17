@@ -182,7 +182,10 @@ export function parseOpenCodeConfig(
       : {};
   const providerKeys = Object.keys(providers);
   const modelPrefix = model.includes("/") ? model.split("/")[0].trim() : "";
-  const providerId = providerKeys[0] || modelPrefix || "anthropic";
+  const providerId =
+    (modelPrefix && modelPrefix in providers ? modelPrefix : providerKeys[0]) ||
+    modelPrefix ||
+    "anthropic";
 
   let baseUrl = "";
   let inlineApiKey = "";
@@ -193,7 +196,10 @@ export function parseOpenCodeConfig(
       const optRec = opts as Record<string, unknown>;
       if (typeof optRec.baseURL === "string") baseUrl = optRec.baseURL;
       else if (typeof optRec.baseUrl === "string") baseUrl = optRec.baseUrl;
+      else if (typeof optRec.base_url === "string") baseUrl = optRec.base_url;
       if (typeof optRec.apiKey === "string") inlineApiKey = optRec.apiKey;
+      else if (typeof optRec.api_key === "string") inlineApiKey = optRec.api_key;
+      else if (typeof optRec.key === "string") inlineApiKey = optRec.key;
     }
   }
 
@@ -202,15 +208,20 @@ export function parseOpenCodeConfig(
     if (typeof entry === "string") return entry;
     if (entry && typeof entry === "object" && !Array.isArray(entry)) {
       const rec = entry as Record<string, unknown>;
-      if (typeof rec.key === "string") return rec.key;
-      if (typeof rec.apiKey === "string") return rec.apiKey;
-      if (typeof rec.token === "string") return rec.token;
+      for (const field of ["key", "apiKey", "api_key", "access", "accessToken", "token"]) {
+        if (typeof rec[field] === "string" && (rec[field] as string).trim()) {
+          return rec[field] as string;
+        }
+      }
     }
     return "";
   };
 
   if (providerId in auth) {
     apiKey = extractAuthKey(auth[providerId]);
+  }
+  if (!apiKey && modelPrefix && modelPrefix in auth) {
+    apiKey = extractAuthKey(auth[modelPrefix]);
   }
   if (!apiKey) {
     for (const val of Object.values(auth)) {

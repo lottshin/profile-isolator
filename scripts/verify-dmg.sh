@@ -44,6 +44,34 @@ echo "=== Verifying .app code signature ==="
 codesign --verify --deep --strict --verbose=2 "$APP_DIR"
 codesign -dv "$APP_DIR" 2>&1 || true
 
+ASSETS_CAR="$APP_DIR/Contents/Resources/Assets.car"
+if [ ! -f "$ASSETS_CAR" ] || [ ! -s "$ASSETS_CAR" ]; then
+  echo "ERROR: Expected non-empty macOS 26 Assets.car missing: $ASSETS_CAR" >&2
+  exit 1
+fi
+echo "OK: Assets.car ($(wc -c < "$ASSETS_CAR" | tr -d ' ') bytes)"
+
+INFO_PLIST="$APP_DIR/Contents/Info.plist"
+ICON_NAME="$(plutil -extract CFBundleIconName raw "$INFO_PLIST" 2>/dev/null || true)"
+if [ -z "$ICON_NAME" ]; then
+  echo "ERROR: Expected CFBundleIconName missing in $INFO_PLIST" >&2
+  exit 1
+fi
+echo "OK: Info.plist CFBundleIconName=${ICON_NAME}"
+
+ICON_FILE="$(plutil -extract CFBundleIconFile raw "$INFO_PLIST" 2>/dev/null || true)"
+if [ -z "$ICON_FILE" ]; then
+  echo "ERROR: Expected CFBundleIconFile missing in $INFO_PLIST (macOS 11-15 fallback)" >&2
+  exit 1
+fi
+ICON_FILE_BASE="${ICON_FILE%.icns}"
+ICNS_PATH="$APP_DIR/Contents/Resources/${ICON_FILE_BASE}.icns"
+if [ ! -f "$ICNS_PATH" ] || [ ! -s "$ICNS_PATH" ]; then
+  echo "ERROR: Expected fallback icon missing or empty: $ICNS_PATH (CFBundleIconFile=${ICON_FILE})" >&2
+  exit 1
+fi
+echo "OK: Info.plist CFBundleIconFile=${ICON_FILE} ($(wc -c < "$ICNS_PATH" | tr -d ' ') bytes)"
+
 APPLICATIONS_LINK="$MNT/Applications"
 if [ ! -L "$APPLICATIONS_LINK" ]; then
   echo "ERROR: Expected /Applications symlink missing: $APPLICATIONS_LINK" >&2
