@@ -126,17 +126,13 @@ pub fn init_tray(app: &AppHandle) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
     let builder = builder.icon_as_template(true);
 
+    #[cfg(target_os = "linux")]
     if let Err(err) = builder.build(app) {
-        #[cfg(target_os = "linux")]
-        {
-            eprintln!("Warning: failed to initialize system tray icon: {err}");
-            return Ok(());
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            return Err(err);
-        }
+        eprintln!("Warning: failed to initialize system tray icon: {err}");
     }
+
+    #[cfg(not(target_os = "linux"))]
+    builder.build(app)?;
 
     Ok(())
 }
