@@ -1,134 +1,107 @@
-# Profile Isolator
+<div align="center">
 
-**中文** | [English](README.en.md)
+<img src="docs/brand/icon-256.png" alt="Profile Isolator" width="92" />
 
-<p align="center">
-  <img src="docs/brand/icon-256.png" alt="Profile Isolator icon" width="120" />
+<h1>Profile Isolator</h1>
+
+<p><strong>每个终端一套 AI 编程 CLI 配置，彻底告别覆盖与串台。</strong></p>
+
+<p>
+  支持 <b>Codex CLI</b> · <b>Claude Code</b> · <b>Gemini CLI</b> · <b>OpenCode</b> · <b>Qwen Code</b><br />
+  基于 Tauri v2 + Rust 构建，原生支持 Windows · macOS · Linux
 </p>
 
-<p align="center">
-  <b>跨平台多 AI CLI 供应商配置隔离管理器</b><br/>
-  支持 <b>Codex CLI · Claude Code · Gemini CLI · OpenCode · Qwen Code</b> —— 每个终端一套 API、模型与密钥，Windows / macOS / Linux 全平台互不串台
+<p>
+  <a href="https://github.com/lottshin/profile-isolator/releases/latest"><img src="https://img.shields.io/github/v/release/lottshin/profile-isolator?style=flat-square&color=2563eb&label=release" alt="Release" /></a>
+  <a href="https://github.com/lottshin/profile-isolator/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/lottshin/profile-isolator/ci.yml?branch=main&style=flat-square&label=CI" alt="CI" /></a>
+  <a href="https://github.com/lottshin/profile-isolator/releases"><img src="https://img.shields.io/github/downloads/lottshin/profile-isolator/total?style=flat-square&color=0ea5e9&label=downloads" alt="Downloads" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-10b981?style=flat-square" alt="MIT License" /></a>
+  <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-475569?style=flat-square" alt="Platforms" />
 </p>
 
-<p align="center">
-  <img src="docs/screenshots/main-ui.png" alt="Profile Isolator 主界面（演示数据，已脱敏）" width="900" />
+<p>
+  <b>简体中文</b> · <a href="README.en.md">English</a> · <a href="#安装">快速安装</a> · <a href="#界面预览">界面预览</a> · <a href="RELEASE_NOTES.md">更新日志</a>
 </p>
 
-> 截图仅为界面示意：**profile 名 / 路径 / 接口地址均为示例**，不含真实 Key。
+<br />
 
-<p align="center">
-  <a href="https://github.com/lottshin/profile-isolator/releases"><img src="https://img.shields.io/github/v/release/lottshin/profile-isolator?label=release" alt="release" /></a>
-  <a href="https://github.com/lottshin/profile-isolator/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/lottshin/profile-isolator/ci.yml?branch=main&label=CI" alt="CI" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="license" /></a>
-  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue" alt="platform" />
-</p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-ui-zh-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/main-ui-zh.png" />
+  <img src="docs/screenshots/main-ui-zh.png" alt="Profile Isolator 启动台（示例数据，不含真实密钥）" width="920" />
+</picture>
 
-## 解决什么问题
+</div>
 
-并行使用多套 AI 编程 CLI 或多个模型供应商时，常见痛点是全局配置目录互相覆盖：
+---
 
-| 场景 | 默认全局配置 | 使用 Profile Isolator |
-|------|--------------|-----------------------|
-| 终端 A：Codex + 供应商 X | 修改 `~/.codex` | 启动 profile「供应商 X」 |
-| 终端 B：Codex + 供应商 Y（同时） | 再改全局，终端 A 也被影响 | 启动 profile「供应商 Y」 |
-| 同时并行使用 Claude / Gemini / OpenCode / Qwen | 反复覆盖全局环境变量或配置文件 | 在 **启动台** 一键启动 5 大 AI CLI 各自隔离配置 |
-| 同一项目跨供应商 `resume` | 会话目录对不齐或全库慢扫 | 按需共享会话 + Codex 项目专属会话视图 + SQLite 严格隔离 |
+## 安装
 
-**核心原理**：为每个 profile 维护独立配置目录，启动终端时注入隔离环境变量；支持会话共享的引擎按需通过 **Windows NTFS Junction** 或 **macOS / Linux 符号链接**共享会话目录，同时严格隔离 `state_5.sqlite` 与 `opencode.db`（含 `-shm` / `-wal` / `-journal`）防止并发写库损坏。
+<table>
+<tr>
+<td width="50%" valign="top">
 
-### 支持的 5 大 AI CLI
+**macOS（Homebrew，推荐）**
 
-| CLI | 隔离环境变量 | 主配置 | 凭证 / 环境变量 | 会话策略 |
-|-----|-------------|--------|-----------------|----------|
-| **Codex CLI** | `CODEX_HOME` | `config.toml` | `auth.json`（默认 `cli_auth_credentials_store = "file"`） | 独立会话 / 项目视图 / 全局共享（`state_5.sqlite` 与 `.codex-global-state.json` 严格隔离） |
-| **Claude Code** | `CLAUDE_CONFIG_DIR` | `settings.json` | `.credentials.json`（MCP OAuth） | 独立会话 / 共享会话 `projects/` |
-| **Gemini CLI** | `GEMINI_CLI_HOME` | `.gemini/settings.json` | `.gemini/.env` | 独立会话 / 共享会话 `.gemini/tmp/` |
-| **OpenCode** | `OPENCODE_CONFIG_DIR` + `XDG_CONFIG_HOME` / `XDG_DATA_HOME` / `XDG_STATE_HOME` / `XDG_CACHE_HOME` | `opencode.json` | `data/opencode/auth.json` | 每个配置独立 `data/opencode/opencode.db`（SQLite 隔离） |
-| **Qwen Code** | `QWEN_HOME` | `settings.json` | `.env` | 独立会话 / 共享会话 `tmp/` |
+自动区分 Apple Silicon / Intel，校验 SHA-256，并在安装后自动清除未公证应用的 `com.apple.quarantine` 属性。
 
-> 说明：Claude 的 API Key / Base URL / 模型位于 **`settings.json` → `env`**（`ANTHROPIC_*`），而非 `.credentials.json`；OpenCode 启动时同时注入 `OPENCODE_CONFIG_DIR` 及全部 4 个 XDG 目录变量（`XDG_CONFIG_HOME` / `XDG_DATA_HOME` / `XDG_STATE_HOME` / `XDG_CACHE_HOME`），确保配置、凭据、状态、缓存与 `opencode.db` 彻底隔离。
+```bash
+brew install --cask lottshin/tap/profile-isolator
 
-## 功能一览
+# 升级
+brew update && brew upgrade --cask profile-isolator
+```
 
-- **全平台原生支持（Windows / macOS / Linux）**：原生路径与文件管理器打开（Explorer / Finder / `xdg-open`）、macOS 原生沉浸式红绿灯安全区与极简标题栏、OS 对应快捷键提示（`⌘` / `Ctrl`）
-- **端到端隔离保障**：
-  - **启动时清理冲突环境变量**：启动 CLI 或复制启动命令前，按引擎清除宿主机残留的 API Key、Base URL 与模型覆盖变量（POSIX `unset` / PowerShell `Remove-Item Env:` / `cmd` `set KEY=`），可在 **偏好设置 → 隔离策略** 中随时开关
-  - **显式会话策略（`sessionPolicy`）**：每个配置通过 `.profile-meta.json` 明确记录 `独立会话` / `项目视图`（Codex）/ `共享会话`；标记为 `独立会话` 的配置启动时绝不会静默建立共享链接；Codex 会话回写采用文件锁（`.promote.lock`）+ 临时文件原子替换，避免并发竞争
-  - **Codex 文件凭据隔离**：新建 Codex 配置默认写入 `cli_auth_credentials_store = "file"`（抽屉内提供开关），避免 OAuth 登录态写入系统钥匙串导致跨配置串台
-  - **存储根目录 `.gitignore` 自动防护**：创建或迁移配置根目录时自动写入 `*` 规则的 `.gitignore`，防止凭据与本地 SQLite 数据库误提交
-- **左侧导航栏 + 5 引擎直切启动台（Launchpad）**：
-  - 顶部直切栏采用 **5 大 AI CLI 官方品牌矢量图标（SVG，含 2026 新版 Codex 图标）**：`Codex` | `Claude Code` | `Gemini CLI` | `OpenCode` | `Qwen Code`，记住上次停留引擎，支持 **`⌘1–⌘5`（macOS） / `Alt+1–5`** 切换引擎与 **`⌘N` / `Ctrl+N`** 直接为当前引擎新建配置
-  - 顶部上下文栏集中呈现当前引擎根目录（点击直达文件管理器）、未安装 CLI 警告胶囊（点击直达诊断）、可选的**统一启动目录（Shared Project Folder）**覆盖与终端快捷选择
-  - 支持**跨 CLI 搜索**（`⌘K` / `Ctrl+K`）：过滤当前引擎卡片的同时，若其他 CLI 也有匹配项即刻出现「其他引擎也有匹配」跳转条；支持手柄拖动排序、卡片目录芯片快选、`待配置` 芯片直达密钥输入，以及边缘自适应卡片 `⋯` 菜单（内置 **打开隔离终端** 与 **复制启动命令**）
-- **右侧滑出式配置抽屉（Inspector Drawer）**：
-  - 点击任意卡片滑出配置抽屉，完整支持 5 大 CLI 的**预设（自动高亮匹配项且保留已填密钥）、Base URL / 模型、API Key 掩码与显示（含 Qwen `DASHSCOPE_API_KEY` / `OPENAI_API_KEY` 切换、Codex `cli_auth_credentials_store = "file"` 开关）、工作目录与 CLI 参数、终端覆盖、分段式会话策略切换**
-  - 底部 **启动分体按钮（Split Button）** 支持直接启动 CLI、**打开隔离终端** 或 **复制 OS 自适应隔离启动命令**（默认附带环境变量清理；OpenCode 自动包含 `OPENCODE_CONFIG_DIR` 与全部 4 个 `XDG_*_HOME` 变量），并内置 **连通性测试** 快速验证当前配置的接口与凭证可用性
-  - 一键切换 **源码文件（Raw Files）** 模式，支持实时 **TOML / JSON / JSONC / `.env`** 语法校验、全引擎凭证脱敏只读保护与防覆盖守卫、实时配置名合法性/重名校验、未保存更改切换拦截、`⌘S` / `Ctrl+S` 原子写入（临时文件 + `fsync` + Unix `0600` 权限）与 `⌘↵` / `Ctrl+↵` 直接启动
-- **系统托盘快捷启动**：常驻系统托盘 / macOS 菜单栏，直接呼出主窗口或一键启动配置（可在偏好设置开启关闭窗口时最小化到托盘）
-- **多终端自动识别与多环境变量注入**：
-  - **Windows**：Windows Terminal、PowerShell 7 (`pwsh`)、Windows PowerShell、Command Prompt
-  - **macOS**：iTerm2、Ghostty、Warp（独立临时启动配置防并发覆盖）、Kitty、Alacritty、WezTerm、Terminal.app
-  - **Linux**：`$TERMINAL`、`x-terminal-emulator`、GNOME Terminal、Konsole、Kitty、Alacritty、WezTerm、Ghostty、Foot、xfce4-terminal、Tilix、xterm
-  - 启动台支持快捷切换终端，**偏好设置（Settings）** 支持自定义终端命令模板与占位符芯片
-- **独立的「会话与存储」「环境诊断」「偏好设置」视图**：
-  - **会话与存储（Sessions & Storage）**：优先展示已有配置的 CLI 引擎（空引擎自动折叠）、批量开启会话共享、缓存清理（含 OpenCode `cache/`）、Codex `.sandbox-bin` 缓存目录迁移，以及附带实时目标目录预览的全引擎统一迁移
-  - **环境诊断（Diagnostics）**：顶部新增 **隔离体检（Isolation Health）**（仅展示宿主机冲突环境变量名、检测 Codex keyring 模式、跨卷共享回退、工作区项目级覆盖文件与根目录 `.gitignore`），配合 5 大 CLI 并行路径/版本检测、已安装终端清单与分引擎 Doctor 报告
-  - **偏好设置（Settings）**：**浅色 / 深色（Light / Dark）** 主题切换、语言切换、**隔离策略（启动时清理冲突环境变量）**、**关闭时最小化到托盘**、默认终端模板、**备份与迁移**（脱敏模板导出 / AES-256-GCM 加密备份与恢复，支持冲突跳过或覆盖）、**检查更新**与版本关于信息
-- **明暗主题与语言切换**：首次启动跟随系统外观，左下角提供**浅色 / 深色**切换按钮与 **EN / 中文** 切换按钮
+</td>
+<td width="50%" valign="top">
 
-## 下载
+**Windows（Scoop）**
 
-前往 [GitHub Releases](https://github.com/lottshin/profile-isolator/releases) 下载对应平台安装包：
+自动校验 SHA-256，注册 `ProfileIsolator.exe` 命令并创建开始菜单快捷方式。
+
+```powershell
+scoop bucket add lottshin https://github.com/lottshin/scoop-bucket
+scoop install lottshin/profile-isolator
+
+# 升级
+scoop update; scoop update profile-isolator
+```
+
+</td>
+</tr>
+</table>
+
+Linux 与手动安装包请前往 **[GitHub Releases](https://github.com/lottshin/profile-isolator/releases/latest)**（提供 `.dmg`、`.exe` 安装/便携版、`.AppImage`、`.deb` 及 `SHA256SUMS.txt`）。
+
+<details>
+<summary>查看全部安装包、macOS 手动放行说明、Linux 命令与 SHA-256 校验</summary>
+
+<br />
 
 | 平台 | 文件 | 说明 |
 |------|------|------|
-| **Windows (x64)** | `ProfileIsolator.exe` | 免安装便携单文件（需 WebView2，Win11 通常自带） |
-| **Windows (x64)** | `ProfileIsolator-windows-x64-portable.zip` | 便携 exe + 简短使用说明 |
-| **Windows (x64)** | `ProfileIsolator-windows-x64-setup.exe` | NSIS 安装包（开始菜单 / 标准卸载） |
-| **macOS (Apple Silicon)** | `ProfileIsolator-macos-aarch64.dmg` | M1 / M2 / M3 / M4 |
+| **macOS (Apple Silicon)** | `ProfileIsolator-macos-aarch64.dmg` | M1 / M2 / M3 / M4（内置 macOS 26 分层图标） |
 | **macOS (Intel)** | `ProfileIsolator-macos-x86_64.dmg` | Intel x86_64 Mac |
+| **Windows (x64)** | `ProfileIsolator-windows-x64-setup.exe` | NSIS 安装包（开始菜单 / 卸载） |
+| **Windows (x64)** | `ProfileIsolator.exe` | 免安装便携单文件（需 WebView2，Win11 自带） |
+| **Windows (x64)** | `ProfileIsolator-windows-x64-portable.zip` | 便携版 + 简短说明 |
 | **Linux (x86_64)** | `ProfileIsolator-linux-x86_64.AppImage` | 便携 AppImage（glibc 2.35+） |
 | **Linux (x86_64)** | `ProfileIsolator-linux-x86_64.deb` | Debian / Ubuntu 安装包 |
 | **全平台** | `SHA256SUMS.txt` | 统一 SHA-256 校验和 |
 
-### 平台安装提示
-
-- **Windows（Scoop）**：自动校验 SHA-256，注册 `ProfileIsolator.exe` 命令并创建开始菜单快捷方式：
-  ```powershell
-  # 安装
-  scoop bucket add lottshin https://github.com/lottshin/scoop-bucket
-  scoop install lottshin/profile-isolator
-
-  # 升级
-  scoop update; scoop update profile-isolator
-  ```
-- **macOS（推荐 Homebrew）**：自动识别 Apple Silicon / Intel、校验 SHA-256；因开源构建未经过 Apple Developer 公证，安装后会通过 `postflight_steps` 自动移除 `com.apple.quarantine` 属性：
-  ```bash
-  # 安装
-  brew install --cask lottshin/tap/profile-isolator
-
-  # 升级
-  brew upgrade --cask profile-isolator
-  ```
-- **macOS（手动 `.dmg`）**：安装包已做 ad-hoc 封包签名，但开源构建未经过 Apple 付费公证；首次拖入 `/Applications` 打开时，可在 **系统设置 → 隐私与安全性 → 仍要打开** 直接放行，或在终端执行：
+- **macOS 手动 `.dmg`**：安装包已做 ad-hoc 封包签名，但开源构建未经过 Apple 付费公证。拖入 `/Applications` 后若首次提示阻止，请在 **系统设置 → 隐私与安全性 → 仍要打开** 放行，或运行：
   ```bash
   xattr -cr "/Applications/Profile Isolator.app"
   ```
 - **Linux**：
   ```bash
   # AppImage
-  chmod +x ProfileIsolator-linux-x86_64.AppImage
-  ./ProfileIsolator-linux-x86_64.AppImage
+  chmod +x ProfileIsolator-linux-x86_64.AppImage && ./ProfileIsolator-linux-x86_64.AppImage
 
-  # Debian / Ubuntu (.deb)
+  # Debian / Ubuntu
   sudo apt install ./ProfileIsolator-linux-x86_64.deb
   ```
 - **校验下载**：
-  ```powershell
-  # Windows (PowerShell)
-  Get-FileHash .\ProfileIsolator.exe -Algorithm SHA256
-  ```
   ```bash
   # macOS
   shasum -a 256 --ignore-missing -c SHA256SUMS.txt
@@ -136,38 +109,166 @@
   # Linux
   sha256sum --ignore-missing -c SHA256SUMS.txt
   ```
+  ```powershell
+  # Windows (PowerShell)
+  Get-FileHash .\ProfileIsolator.exe -Algorithm SHA256
+  ```
 
-维护者发版流程见 [docs/RELEASING.md](docs/RELEASING.md)。
+</details>
 
-## 快速使用（多供应商并行）
+---
 
-1. 打开应用，默认进入 **启动台（Launchpad）**，顶部栏通过官方品牌图标（或 `⌘1–⌘5` / `Alt+1–5`）直切 **Codex / Claude Code / Gemini CLI / OpenCode / Qwen Code**
-2. 点击右上角 **+ 新建配置**（或按 `⌘N` / `Ctrl+N`，默认选中当前引擎；支持服务商预设或导入现有 `~/.codex` / `~/.claude` / `~/.gemini` / `~/.config/opencode` / `~/.qwen`）
-3. 点击卡片或 **配置** 滑出右侧配置抽屉，在同一页面填写 Base URL、模型、API Key 与工作目录 → 保存（`⌘S` / `Ctrl+S`）
-4. 通过卡片右上角 `⋯` 菜单快速复制配置、**打开隔离终端** 或 **复制启动命令**（便于直接在已有终端中执行 `codex mcp list`、`opencode auth login` 等命令）
-5. 如需在同一个代码仓库中同时开启多个 CLI / 供应商，可在启动台上下文栏点击 **指定统一目录…** 设置临时统一启动目录（也可点击单张卡片的目录芯片快速调整该配置的默认目录）
-6. 直接点击各卡片的 **启动**（或在抽屉内按 `⌘↵` / `Ctrl+↵`）→ 多个终端各自持有独立隔离环境变量并行运行
-7. 在各 CLI 中输入对应恢复命令（如 `codex resume`、`claude --resume`、`gemini --resume`、`opencode --continue`、`qwen --resume`）即可继续会话
+## 为什么做这个工具？
 
-### 默认存储路径
+同时用公司账号、个人账号、中转站和多家模型供应商跑 AI 编程 CLI 时，全局配置目录很快就会打架：
 
-| 用途 | Windows | macOS / Linux |
-|------|---------|---------------|
-| Codex Profiles | `%USERPROFILE%\CodexProfiles\<name>` | `~/CodexProfiles/<name>` |
-| Claude Profiles | `%USERPROFILE%\ClaudeProfiles\<name>` | `~/ClaudeProfiles/<name>` |
-| Gemini Profiles | `%USERPROFILE%\GeminiProfiles\<name>` | `~/GeminiProfiles/<name>` |
-| OpenCode Profiles | `%USERPROFILE%\OpenCodeProfiles\<name>` | `~/OpenCodeProfiles/<name>` |
-| Qwen Profiles | `%USERPROFILE%\QwenProfiles\<name>` | `~/QwenProfiles/<name>` |
-| 应用设置 | `%USERPROFILE%\.profile-isolator\` | `~/.profile-isolator/` |
+| 常见场景 | 默认全局配置 | 使用 Profile Isolator |
+|----------|--------------|-----------------------|
+| 两个终端同时跑不同供应商 | 改 `~/.codex` 会把另一个终端覆盖 | 每个终端独立环境变量，互不干扰 |
+| 宿主机残留 `OPENAI_API_KEY` | 静默劫持你刚切好的配置 | 启动前按引擎自动清理冲突环境变量 |
+| 多账号混用 OAuth 登录态 | 写进系统钥匙串后跨配置串台 | Codex 默认文件凭据存储，按配置隔离 |
+| 同一仓库跨供应商 `resume` | 历史目录对不齐或并发写坏 SQLite | 按需共享会话，SQLite 始终严格隔离 |
 
-> 可在左侧导航进入 **会话与存储（Sessions & Storage）**，将全部 CLI 存储根目录统一迁移至任意路径。
+---
 
-## 从源码构建
+## 核心特性
 
-通用依赖：**Node.js 20+**（推荐 22 LTS）与 **Rust stable**（含 `rustfmt` / `clippy`）。
+<table>
+<tr>
+<td width="50%" valign="top">
 
-- **Windows**：安装 Visual Studio Build Tools（C++ 桌面开发）与 WebView2 运行时
-- **macOS**：安装 Xcode Command Line Tools（`xcode-select --install`）
+**5 大 CLI 统一启动台**
+官方品牌 SVG 图标直切 Codex、Claude Code、Gemini CLI、OpenCode、Qwen Code。支持 `⌘1–⌘5`（macOS）/ `Alt+1–5` 切换、`⌘K` / `Ctrl+K` 跨引擎搜索、拖拽排序，以及临时指定统一启动目录。
+
+</td>
+<td width="50%" valign="top">
+
+**硬隔离与防串台**
+启动 CLI 或复制命令前自动清除宿主机冲突环境变量；`state_5.sqlite`、`opencode.db`（含 `-wal` / `-shm`）绝不跨配置共享；根目录自动写入 `*` 规则的 `.gitignore`；敏感文件原子写入并设为 Unix `0600`。
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+**一键连通性测试**
+在配置抽屉里直接测试当前草稿（无需先保存），按引擎自动规整 `/models`、`/v1/models`、`/v1beta/models`，返回状态码、延迟与模型匹配结果。仅走请求头鉴权，禁止跨源重定向泄漏密钥。
+
+</td>
+<td width="50%" valign="top">
+
+**脱敏 / 加密备份迁移**
+一键导出全部 5 个 CLI 的配置：可选**脱敏模板**（新建时自动清空占位符，覆盖时字段级保留本地真实密钥）或 **AES-256-GCM 加密包**（PBKDF2-HMAC-SHA256 210,000 次迭代）。自动排除会话、缓存与 SQLite。
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+**系统托盘 & 轻量更新**
+常驻系统托盘 / macOS 菜单栏，直接一键启动任意配置，可选关闭窗口时最小化到托盘（Linux 缺失 AppIndicator 时自动降级不崩溃）。内置轻量更新检查与对应系统的升级命令复制。
+
+</td>
+<td width="50%" valign="top">
+
+**可视配置 + 源码直编**
+每个 CLI 均提供供应商预设与可视化表单，也可一键切到 Raw 模式实时编辑 TOML / JSON / JSONC / `.env`，内置语法校验、密钥脱敏只读保护与防掩码覆盖守卫。
+
+</td>
+</tr>
+</table>
+
+---
+
+## 界面预览
+
+<table>
+<tr>
+<td width="50%">
+  <img src="docs/screenshots/inspector-test.png" alt="配置抽屉与一键连通性测试" /><br />
+  <sub><b>配置抽屉 & 一键连通性测试</b> — 预设切换、实时草稿测速、文件凭据隔离</sub>
+</td>
+<td width="50%">
+  <img src="docs/screenshots/settings-backup.png" alt="AES-256-GCM 加密备份与更新检查" /><br />
+  <sub><b>备份与迁移</b> — 脱敏模板 / AES-256-GCM 加密导出导入与版本检查</sub>
+</td>
+</tr>
+<tr>
+<td width="50%">
+  <img src="docs/screenshots/diagnostics-health.png" alt="隔离体检与 CLI 状态" /><br />
+  <sub><b>隔离体检</b> — 检测冲突宿主机变量（不回显值）、Keyring 与 5 个 CLI 状态</sub>
+</td>
+<td width="50%">
+  <img src="docs/screenshots/storage-view.png" alt="会话共享与缓存存储" /><br />
+  <sub><b>会话与存储</b> — 批量会话共享、缓存清理与 Codex <code>.sandbox-bin</code> 迁移</sub>
+</td>
+</tr>
+</table>
+
+> 以上截图均使用脱敏演示数据，不含任何真实密钥或线上端点。
+
+---
+
+## 快速上手
+
+1. **选择 CLI**：顶部栏点击或按 `⌘1–⌘5`（macOS）/ `Alt+1–5` 切换目标引擎。
+2. **新建配置**：按 `⌘N` / `Ctrl+N`，挑选供应商预设或直接导入本机现有默认配置。
+3. **填写并测试**：点击卡片滑出抽屉，填好 Base URL、模型与 API Key → 点击 **测试** 验证连通性 → `⌘S` / `Ctrl+S` 保存。
+4. **并行启动**：点击 **启动**（或 `⌘↵` / `Ctrl+↵`）拉起独立终端；也可通过卡片 `⋯` 菜单 **打开隔离终端** 或 **复制启动命令**。
+
+---
+
+## 支持的 CLI 与隔离机制
+
+| CLI | 注入环境变量 | 主配置 | 凭证 / `.env` | 会话策略 |
+|-----|-------------|--------|--------------|----------|
+| **Codex CLI** | `CODEX_HOME` | `config.toml` | `auth.json` | 独立 / 项目视图 / 共享（`state_5.sqlite` 严格隔离） |
+| **Claude Code** | `CLAUDE_CONFIG_DIR` | `settings.json` | `.credentials.json` | 独立 / 共享 `projects/` |
+| **Gemini CLI** | `GEMINI_CLI_HOME` | `.gemini/settings.json` | `.gemini/.env` | 独立 / 共享 `.gemini/tmp/` |
+| **OpenCode** | `OPENCODE_CONFIG_DIR` + 4 个 `XDG_*_HOME` | `opencode.json` | `data/opencode/auth.json` | 每配置独立 `data/opencode/opencode.db` |
+| **Qwen Code** | `QWEN_HOME` | `settings.json` | `.env` | 独立 / 共享 `tmp/` |
+
+> **说明**：Claude 的 API Key / Base URL / 模型位于 `settings.json` 的 `env`（`ANTHROPIC_*`），优先使用 `ANTHROPIC_AUTH_TOKEN`（`Bearer`），其次 `ANTHROPIC_API_KEY`（`x-api-key`）。支持共享会话的引擎默认保持**独立会话**，手动开启后通过 **NTFS Junction**（Windows）或 **符号链接**（macOS / Linux）连接共享目录。
+
+<details>
+<summary>支持的终端列表</summary>
+
+<br />
+
+- **macOS**：iTerm2、Ghostty、Warp（独立临时启动配置防并发覆盖）、Kitty、Alacritty、WezTerm、Terminal.app
+- **Windows**：Windows Terminal、PowerShell 7 (`pwsh`)、Windows PowerShell、Command Prompt
+- **Linux**：`$TERMINAL`、`x-terminal-emulator`、GNOME Terminal、Konsole、Kitty、Alacritty、WezTerm、Ghostty、Foot、xfce4-terminal、Tilix、xterm
+- 也可在 **偏好设置 → 默认终端** 中填写自定义命令模板。
+
+</details>
+
+<details>
+<summary>默认存储路径</summary>
+
+<br />
+
+| 用途 | macOS / Linux | Windows |
+|------|---------------|---------|
+| Codex Profiles | `~/CodexProfiles/<name>` | `%USERPROFILE%\CodexProfiles\<name>` |
+| Claude Profiles | `~/ClaudeProfiles/<name>` | `%USERPROFILE%\ClaudeProfiles\<name>` |
+| Gemini Profiles | `~/GeminiProfiles/<name>` | `%USERPROFILE%\GeminiProfiles\<name>` |
+| OpenCode Profiles | `~/OpenCodeProfiles/<name>` | `%USERPROFILE%\OpenCodeProfiles\<name>` |
+| Qwen Profiles | `~/QwenProfiles/<name>` | `%USERPROFILE%\QwenProfiles\<name>` |
+| 应用设置 | `~/.profile-isolator/` | `%USERPROFILE%\.profile-isolator\` |
+
+可在 **会话与存储** 页面将全部配置根目录统一迁移到任意路径或磁盘。
+
+</details>
+
+<details>
+<summary>从源码构建与项目结构</summary>
+
+<br />
+
+**依赖**：Node.js 20+（推荐 22 LTS）、Rust stable（含 `rustfmt` / `clippy`）。
+
+- **macOS**：`xcode-select --install`
+- **Windows**：Visual Studio Build Tools（C++ 桌面开发）+ WebView2 运行时
 - **Linux (Debian / Ubuntu)**：
   ```bash
   sudo apt-get update && sudo apt-get install -y \
@@ -175,38 +276,36 @@
     librsvg2-dev libxdo-dev libssl-dev pkg-config patchelf
   ```
 
-运行、测试与构建：
-
+**常用命令**：
 ```bash
 cd desktop
 npm ci
-npm test                           # 前端 Vitest 单元测试（解析器、校验、命令生成）
-npm run typecheck                  # TypeScript 严格类型检查
-cargo test --manifest-path src-tauri/Cargo.toml --locked  # Rust 后端单元测试
-npm run tauri dev                  # 桌面端热重载开发
-npm run dev                        # 纯浏览器 UI 预览（按需加载 Mock 后端与三系统视图切换）
-npm run tauri build -- --no-bundle # 编译 LTO + strip 优化后的原生可执行文件
+npm run typecheck                                          # TypeScript 类型检查
+npm test                                                   # 前端 Vitest 单测
+cargo test --manifest-path src-tauri/Cargo.toml --locked   # Rust 后端单测
+npm run tauri dev                                          # 桌面端开发预览
+npm run dev                                                # 纯浏览器 Mock 预览
+npm run tauri build -- --no-bundle                         # 构建原生发布二进制
 ```
 
-可选：执行 `python3 desktop/make_ios_icon.py` 重新生成应用与品牌图标。
-
-## 项目结构
+图标资源生成脚本：`desktop/make_ios_icon.py` 与 `desktop/make_macos26_icon.py`（macOS 26 分层图标由 `scripts/build-macos-icon.sh` 在打包时编译为 `Assets.car`）。
 
 ```text
-├── .github/workflows/  # 多平台 CI（ci.yml）与发版流水线（release.yml）
-├── desktop/            # 主程序：Tauri v2 (Rust) + React + TypeScript
-│   ├── src/            # 模块化前端（hooks、lib/parsers、分引擎表单、官方品牌图标、Vitest 测试）
-│   └── src-tauri/      # 模块化 Rust 后端（5 引擎注册表、原子写盘、并行 CLI 探测、多变量终端启动器、SQLite 隔离）
-├── docs/               # 发版指南、品牌图标与界面截图
-├── packaging/          # 便携版打包说明
-├── README.md           # 中文文档（默认）
-├── README.en.md        # English README
-├── CONTRIBUTING.md     # 贡献指南
-└── SECURITY.md         # 安全策略
+├── .github/workflows/  # 多平台 CI（ci.yml）与发布流水线（release.yml）
+├── desktop/
+│   ├── src/            # React + TypeScript 前端（启动台、抽屉、解析器、Vitest）
+│   └── src-tauri/      # Tauri v2 + Rust 后端（5 引擎、连接测试、托盘、加密备份、隔离）
+├── docs/               # 发版指南（RELEASING.md）、品牌图标与界面截图
+├── scripts/            # macOS 图标编译与 DMG 校验脚本
+└── packaging/          # Windows 便携版说明
 ```
 
-> 注：早期仅限 Windows 的 PowerShell / Python 旧版脚本已于 v2.0.0 清理，如需查阅仍完整保留在 git tag [`v1.0.8`](https://github.com/lottshin/profile-isolator/tree/v1.0.8) 中。
+> 早期仅限 Windows 的 PowerShell / Python 脚本已于 v2.0.0 归档在 [`v1.0.8`](https://github.com/lottshin/profile-isolator/tree/v1.0.8)。
 
-## 许可证
+</details>
 
-MIT — 见 [LICENSE](LICENSE)。安全漏洞反馈请参考 [SECURITY.md](SECURITY.md)。
+---
+
+## 许可证与相关文档
+
+[MIT License](LICENSE) · [更新日志](RELEASE_NOTES.md) · [贡献指南](CONTRIBUTING.md) · [安全策略](SECURITY.md) · [发版流程](docs/RELEASING.md)

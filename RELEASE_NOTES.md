@@ -1,4 +1,20 @@
-# Profile Isolator v2.0.2
+# Profile Isolator v2.1.0
+
+One-click connection testing, system tray quick-launch, lightweight update checks, encrypted/redacted config backups, Windows Scoop distribution, and a native macOS 26 layered app icon.
+
+## Highlights
+
+- **One-click connection test (Inspector Drawer)**: probe live or unsaved drafts across all 5 CLIs (`Codex`, `Claude Code`, `Gemini CLI`, `OpenCode`, `Qwen Code`) with automatic endpoint normalization (`/models`, `/v1/models`, `/v1beta/models`), status code, latency, and model availability. Uses header-only authentication (matching Claude Code's `ANTHROPIC_AUTH_TOKEN` → `Bearer` precedence over `ANTHROPIC_API_KEY` → `x-api-key`), strips trailing `/chat/completions` & `/responses` suffixes, rejects embedded URL credentials, and blocks cross-origin redirects from leaking headers.
+- **System tray / menu bar quick-launch**: native tray icon (`tray-template.png` monochrome template on macOS) with dynamic per-CLI profile submenus that auto-refresh on create/edit/rename/delete/reorder/import, plus an optional **Minimize to tray on close** toggle in Settings (`Cmd+Q` / Dock Quit still exits immediately, and clicking the Dock icon reopens the hidden window on macOS). On Linux, probes `dlopen` for `libayatana-appindicator3.so.1` / `libappindicator3.so.1` before creating the tray so minimal desktops never panic on startup (and adds `.deb` `Recommends`).
+- **Lightweight update check**: quiet post-launch check against GitHub Releases with a subtle indicator dot on Settings, manual **Check updates** button, and copyable OS-specific upgrade commands (`brew update && brew upgrade --cask profile-isolator` on macOS, `scoop update; scoop update profile-isolator` on Windows).
+- **Config backup & migration (Redacted or Encrypted)**: export and import all 5 CLIs' primary/secondary config files, explicit `sessionPolicy`, and sidebar order (excluding SQLite databases, WAL/SHM sidecars, sessions, and caches). Choose **Redacted template** (strips masked placeholders on fresh imports so unconfigured profiles show `Needs setup`, and performs field-level secret merging on overwrite so `Model` and `Base URL` update without clobbering local API keys) or **Encrypted** (`PBKDF2-HMAC-SHA256` 210,000 iterations + `AES-256-GCM` with AAD `profile-isolator-backup-v1`), with an unlock and conflict-preview modal (`skip` / `overwrite`) and case-insensitive duplicate validation.
+- **Windows Scoop Bucket**: published `lottshin/scoop-bucket` alongside automated Scoop sync support (`SCOOP_BUCKET_TOKEN`) in `.github/workflows/release.yml`.
+- **macOS 26 native layered icon**: added 3-layer `AppIcon.icon` compiled into `Assets.car` during macOS builds (keeping `icon.icns` fallback for earlier macOS versions), verified on both `aarch64` and `x86_64` DMGs in `scripts/verify-dmg.sh`.
+- **Polish & reliability**: accurate real-credential `Needs setup` detection across all 5 CLIs, dynamic `v{major}.{minor}` sidebar version badge, and loading-state race protection when switching quickly between profiles in the Inspector Drawer.
+
+---
+
+## Profile Isolator v2.0.2
 
 Fixes macOS bundle-level ad-hoc code signing and enforces signature verification in CI/Release `.dmg` builds.
 
