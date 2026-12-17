@@ -8,6 +8,7 @@ import {
   type QwenApiKeyVar,
 } from "../../../lib/parsers";
 import { SecretApiKeyField, TextField } from "./FormPrimitives";
+import { ModelCombobox } from "./ModelCombobox";
 
 interface QwenFormProps {
   engine: EngineInfo;
@@ -18,6 +19,11 @@ interface QwenFormProps {
   onSwitchToRawSecondary: () => void;
   onCopyText: (value: string) => void;
   apiKeyInputRef: RefObject<HTMLInputElement | null>;
+  availableModels?: readonly string[];
+  presetModels?: readonly string[];
+  fetchingModels?: boolean;
+  onFetchModels?: () => void;
+  disabled?: boolean;
 }
 
 export function QwenForm({
@@ -29,6 +35,11 @@ export function QwenForm({
   onSwitchToRawSecondary,
   onCopyText,
   apiKeyInputRef,
+  availableModels = [],
+  presetModels = [],
+  fetchingModels = false,
+  onFetchModels,
+  disabled = false,
 }: QwenFormProps) {
   const { dict, fmt } = useI18n();
   const cfg = parseQwenConfig(configDraft, authDraft);
@@ -50,13 +61,17 @@ export function QwenForm({
         mono
       />
 
-      <TextField
+      <ModelCombobox
         id="inspector-model"
         label={dict.inspector.modelLabel}
         value={cfg.model}
         onChange={handleModelChange}
         placeholder={dict.inspector.modelPlaceholderQwen}
-        mono
+        models={availableModels}
+        presetModels={presetModels}
+        fetchingModels={fetchingModels}
+        onFetchModels={onFetchModels}
+        disabled={disabled}
       />
 
       <div className="field">

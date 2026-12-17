@@ -7,6 +7,7 @@ import {
   type RefObject,
 } from "react";
 import type {
+  BatchTestEntry,
   CliStatus,
   EngineId,
   EngineInfo,
@@ -17,6 +18,11 @@ import type {
   TerminalInfo,
 } from "../../types/api";
 import { useI18n } from "../../i18n";
+import {
+  batchTestKey,
+  filterBatchResultsForProfiles,
+  summarizeBatchResults,
+} from "../../hooks/useBatchTest";
 import { engineDisplayName, engineShortName } from "../../lib/format";
 import { EngineBrandIcon, PlusIcon, SearchIcon } from "../ui/Icons";
 import { ProfileCard } from "./ProfileCard";
@@ -56,6 +62,13 @@ interface LaunchpadViewProps {
   onReorderProfiles: (engineKey: string, next: ProfileSummary[]) => void;
   onOpenPath: (path: string) => void;
   onCopyUrl: (url: string) => void;
+  batchResults: Record<string, BatchTestEntry>;
+  batchRunning: boolean;
+  batchCompleted: number;
+  batchTotal: number;
+  onStartBatchTest: (engineKey: string, profiles: ProfileSummary[]) => void;
+  onCancelBatchTest: () => void;
+  onClearBatchTest: () => void;
 }
 
 function matchesSearch(profile: ProfileSummary, query: string): boolean {
@@ -64,7 +77,8 @@ function matchesSearch(profile: ProfileSummary, query: string): boolean {
     profile.model.toLowerCase().includes(query) ||
     profile.provider.toLowerCase().includes(query) ||
     profile.providerName.toLowerCase().includes(query) ||
-    profile.baseUrl.toLowerCase().includes(query)
+    profile.baseUrl.toLowerCase().includes(query) ||
+    Boolean(profile.note && profile.note.toLowerCase().includes(query))
   );
 }
 
@@ -102,6 +116,13 @@ export function LaunchpadView({
   onReorderProfiles,
   onOpenPath,
   onCopyUrl,
+  batchResults,
+  batchRunning,
+  batchCompleted,
+  batchTotal,
+  onStartBatchTest,
+  onCancelBatchTest,
+  onClearBatchTest,
 }: LaunchpadViewProps) {
   const { dict, fmt } = useI18n();
 
@@ -145,12 +166,15 @@ export function LaunchpadView({
     [engines, activeEngine]
   );
 
+  const allActiveProfiles = useMemo(
+    () => (currentEngine ? profilesByEngine[currentEngine.key] ?? [] : []),
+    [currentEngine, profilesByEngine]
+  );
+
   const activeProfiles = useMemo(() => {
-    if (!currentEngine) return [];
-    const list = profilesByEngine[currentEngine.key] ?? [];
-    if (!isSearching) return list;
-    return list.filter((p) => matchesSearch(p, trimmedQuery));
-  }, [currentEngine, profilesByEngine, isSearching, trimmedQuery]);
+    if (!isSearching) return allActiveProfiles;
+    return allActiveProfiles.filter((p) => matchesSearch(p, trimmedQuery));
+  }, [allActiveProfiles, isSearching, trimmedQuery]);
 
   // Cross-CLI search matches in OTHER CLIs
   const otherEngineMatches = useMemo(() => {
@@ -261,6 +285,16 @@ export function LaunchpadView({
     : "";
   const activeRootPath = currentEngine ? rootsByEngine[currentEngine.key] ?? "" : "";
   const activeCliStatus = currentEngine ? cliStatuses[currentEngine.key] ?? null : null;
+  const batchSummary = useMemo(() => {
+    if (!currentEngine) return summarizeBatchResults({});
+    return summarizeBatchResults(
+      filterBatchResultsForProfiles(
+        batchResults,
+        currentEngine.key,
+        allActiveProfiles.map((p) => p.name)
+      )
+    );
+  }, [currentEngine, allActiveProfiles, batchResults]);
 
   return (
     <div className="launchpad-view">
@@ -302,6 +336,16 @@ export function LaunchpadView({
         activeTerminalId={activeTerminalId}
         onSelectTerminal={onSelectTerminal}
         onOpenSettings={onOpenSettings}
+        canBatchTest={batchRunning || Boolean(currentEngine && allActiveProfiles.length > 0)}
+        batchRunning={batchRunning}
+        batchCompleted={batchCompleted}
+        batchTotal={batchTotal}
+        batchSummary={batchSummary}
+        onStartBatchTest={() =>
+          currentEngine && onStartBatchTest(currentEngine.key, allActiveProfiles)
+        }
+        onCancelBatchTest={onCancelBatchTest}
+        onClearBatchTest={onClearBatchTest}
       />
 
       {/* Cross-CLI Search Magic Bar */}
@@ -410,6 +454,7 @@ export function LaunchpadView({
                     }
                     dragDisabled={isSearching}
                     menuOpen={openMenuProfile === profile.name}
+                    batchTest={batchResults[batchTestKey(currentEngine.key, profile.name)]}
                     onToggleMenu={() =>
                       setOpenMenuProfile((cur) => (cur === profile.name ? null : profile.name))
                     }

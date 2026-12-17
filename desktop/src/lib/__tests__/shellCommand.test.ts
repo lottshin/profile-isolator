@@ -108,7 +108,7 @@ describe("buildIsolatedLaunchCommand", () => {
       cliArgs: "--sandbox --yolo",
     });
     expect(geminiCmd).toBe(
-      "unset GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_GEMINI_BASE_URL GEMINI_BASE_URL GEMINI_MODEL GOOGLE_APPLICATION_CREDENTIALS GEMINI_CLI_SYSTEM_SETTINGS_PATH; cd '/home/alex/My App'\\''s Repo' && GEMINI_CLI_HOME='/home/alex/GeminiProfiles/Studio' gemini --sandbox --yolo"
+      "unset GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_GEMINI_BASE_URL GEMINI_BASE_URL GEMINI_MODEL GOOGLE_APPLICATION_CREDENTIALS GEMINI_CLI_SYSTEM_SETTINGS_PATH; cd -- '/home/alex/My App'\\''s Repo' && GEMINI_CLI_HOME='/home/alex/GeminiProfiles/Studio' gemini --sandbox --yolo"
     );
   });
 
@@ -159,7 +159,7 @@ describe("buildIsolatedLaunchCommand", () => {
     });
     expect(posixCmd).toBe(
       "unset OPENCODE_CONFIG OPENCODE_CONFIG_CONTENT OPENCODE_DB OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY OPENROUTER_API_KEY; " +
-        "cd '/Users/alex/Projects/api' && " +
+        "cd -- '/Users/alex/Projects/api' && " +
         "OPENCODE_CONFIG_DIR='/Users/alex/OpenCodeProfiles/OpenCode Zen' " +
         "XDG_CONFIG_HOME='/Users/alex/OpenCodeProfiles/OpenCode Zen/xdg-config' " +
         "XDG_DATA_HOME='/Users/alex/OpenCodeProfiles/OpenCode Zen/data' " +

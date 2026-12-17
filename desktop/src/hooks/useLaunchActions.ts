@@ -258,11 +258,21 @@ export function useLaunchActions({
     async (
       engineKey: string,
       name: string,
-      overrides?: { workDir?: string; cliArgs?: string }
+      overrides?: {
+        workDir?: string;
+        cliArgs?: string;
+        extraEnv?: Record<string, string>;
+        metaError?: string | null;
+      }
     ) => {
       const engine = engines.find((e) => e.key === engineKey);
       const profile = (profilesByEngine[engineKey] ?? []).find((p) => p.name === name);
       if (!engine || !profile) return;
+
+      if (overrides?.metaError) {
+        flash("warn", overrides.metaError, 4000);
+        return;
+      }
 
       const effectiveWd = (
         overrides?.workDir !== undefined
@@ -273,15 +283,37 @@ export function useLaunchActions({
       const effectiveArgs =
         overrides?.cliArgs !== undefined ? overrides.cliArgs : getProfileArgs(engineKey, name);
 
-      const cmd = buildIsolatedLaunchCommand({
-        engine,
-        profilePath: profile.path,
-        platformOs: platform.os,
-        workDir: effectiveWd || null,
-        cliArgs: effectiveArgs || null,
-        runCli: true,
-        scrubConflictingEnv: globalSettings.scrubConflictingEnv,
-      });
+      let extraEnv: Record<string, string> | undefined;
+      if (overrides?.extraEnv !== undefined) {
+        extraEnv = Object.keys(overrides.extraEnv).length > 0 ? overrides.extraEnv : undefined;
+      } else if ((profile.extraEnvCount ?? 0) > 0) {
+        try {
+          const meta = await api.getProfileMeta(engine.key, profile.name);
+          if (meta.extraEnv && Object.keys(meta.extraEnv).length > 0) {
+            extraEnv = meta.extraEnv;
+          }
+        } catch (err) {
+          flash("warn", formatInvokeError(err), 4200);
+          return;
+        }
+      }
+
+      let cmd: string;
+      try {
+        cmd = buildIsolatedLaunchCommand({
+          engine,
+          profilePath: profile.path,
+          platformOs: platform.os,
+          workDir: effectiveWd || null,
+          cliArgs: effectiveArgs || null,
+          runCli: true,
+          scrubConflictingEnv: globalSettings.scrubConflictingEnv,
+          extraEnv,
+        });
+      } catch (err) {
+        flash("warn", formatInvokeError(err), 4500);
+        return;
+      }
 
       await copyToClipboard(cmd, interpolate(dict.toasts.envCmdCopied, { name }));
     },
@@ -294,6 +326,7 @@ export function useLaunchActions({
       platform.os,
       globalSettings.scrubConflictingEnv,
       copyToClipboard,
+      flash,
       dict.toasts.envCmdCopied,
     ]
   );

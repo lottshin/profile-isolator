@@ -6,12 +6,14 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import type {
+  BatchTestEntry,
   EngineInfo,
   InspectorFocusField,
   PlatformInfo,
   ProfileSummary,
 } from "../../types/api";
 import { useI18n } from "../../i18n";
+import { isMissingKeyResult } from "../../hooks/useBatchTest";
 import { compactPath, extractHost, folderLeafName } from "../../lib/format";
 import {
   AlertIcon,
@@ -41,6 +43,7 @@ interface ProfileCardProps {
   isDropTarget: boolean;
   dragDisabled: boolean;
   menuOpen: boolean;
+  batchTest?: BatchTestEntry;
   onToggleMenu: () => void;
   onCloseMenu: () => void;
   onBeginDrag: (e: ReactPointerEvent) => void;
@@ -68,6 +71,7 @@ export function ProfileCard({
   isDropTarget,
   dragDisabled,
   menuOpen,
+  batchTest,
   onToggleMenu,
   onCloseMenu,
   onBeginDrag,
@@ -354,6 +358,58 @@ export function ProfileCard({
           <span className="model-pill mono" title={profile.model || dict.launchpad.cardNoModel}>
             {profile.model || dict.launchpad.cardNoModel}
           </span>
+          {batchTest && (() => {
+            if (batchTest.status === "queued") {
+              return (
+                <span
+                  className="pill-badge batch-pill queued"
+                  title={dict.launchpad.batchQueued}
+                  aria-label={dict.launchpad.batchQueued}
+                >
+                  <span className="batch-dot" aria-hidden="true" />
+                </span>
+              );
+            }
+            if (batchTest.status === "running") {
+              return (
+                <span
+                  className="pill-badge batch-pill running"
+                  title={dict.launchpad.batchRunning}
+                  aria-label={dict.launchpad.batchRunning}
+                >
+                  <span className="spinner spinner-xs" aria-hidden="true" />
+                </span>
+              );
+            }
+            const res = batchTest.result;
+            const tooltip = res?.message || batchTest.error || undefined;
+            if (res?.ok) {
+              return (
+                <span className="pill-badge pill-ok batch-pill tabular" title={tooltip}>
+                  {res.statusCode ?? "OK"} · {res.latencyMs}ms
+                </span>
+              );
+            }
+            if (res && isMissingKeyResult(res)) {
+              return (
+                <span className="pill-badge pill-warn batch-pill" title={tooltip}>
+                  {dict.launchpad.batchMissingKey}
+                </span>
+              );
+            }
+            if (res && res.statusCode != null) {
+              return (
+                <span className="pill-badge pill-err batch-pill tabular" title={tooltip}>
+                  {res.statusCode}
+                </span>
+              );
+            }
+            return (
+              <span className="pill-badge pill-err batch-pill" title={tooltip}>
+                {dict.launchpad.batchFailed}
+              </span>
+            );
+          })()}
         </div>
 
         <div className="card-provider-row">
@@ -375,6 +431,12 @@ export function ProfileCard({
             </button>
           )}
         </div>
+
+        {profile.note?.trim() && (
+          <p className="card-note-text" title={profile.note}>
+            {profile.note}
+          </p>
+        )}
 
         <div className="card-meta-row">
           {/* Interactive WorkDir chip */}
@@ -410,6 +472,15 @@ export function ProfileCard({
             <LinkIcon size={11} />
             <span>{sessionLabel}</span>
           </span>
+
+          {(profile.extraEnvCount ?? 0) > 0 && (
+            <span
+              className="meta-chip mono tabular"
+              title={fmt(dict.launchpad.cardExtraEnvTitle, { count: profile.extraEnvCount })}
+            >
+              {fmt(dict.launchpad.cardExtraEnv, { count: profile.extraEnvCount })}
+            </span>
+          )}
 
           {missingWarning && (
             <button

@@ -133,7 +133,7 @@ describe("v2.1 connection test", () => {
       authDirty: true,
     });
     expect(dirtyKey.apiKey).toBe("sk-draft-new");
-    expect(dirtyKey.profileName).toBeNull();
+    expect(dirtyKey.profileName).toBe("OpenAI Primary");
     expect(dirtyKey.authHeader).toBeNull();
 
     // Explicitly clearing the key or baseUrl in draft must NOT silently fall back to saved values
@@ -179,7 +179,7 @@ describe("v2.1 connection test", () => {
       baseUrl: "https://api.anthropic.com",
       apiKey: "sk-ant-legacy",
       model: "claude-sonnet-4-5",
-      profileName: null,
+      profileName: "Anthropic Direct",
       authHeader: "x-api-key",
     });
 

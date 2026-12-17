@@ -637,12 +637,14 @@
 .card-model-row {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   min-width: 0;
 }
 
 .model-pill {
-  display: inline-flex;
-  align-items: center;
+  display: inline-block;
+  min-width: 0;
   max-width: 100%;
   padding: 3px 9px;
   border-radius: var(--radius-xs);
@@ -1453,6 +1455,13 @@
   border-radius: var(--radius-sm);
   font-size: 12px;
   line-height: 1.45;
+}
+
+.inline-callout.compact {
+  padding: 7px 10px;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.4;
 }
 
 .inline-callout svg {
@@ -3245,3 +3254,659 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   v2.2: Model Combobox, Profile Meta/Env, Batch Test, CLI Card & Assets/MCP
+   ========================================================================== */
+
+.pill-err {
+  background: var(--danger-soft);
+  border-color: transparent;
+  color: var(--danger);
+}
+
+.spinner.spinner-xs {
+  width: 10px;
+  height: 10px;
+  border-width: 1.6px;
+}
+
+.disclosure-block.open {
+  overflow: visible;
+}
+
+.toggle-switch-sm {
+  width: 32px;
+  height: 18px;
+  padding: 2px;
+}
+
+.toggle-switch-sm .toggle-switch-thumb {
+  width: 12px;
+  height: 12px;
+}
+
+.toggle-switch-sm.on .toggle-switch-thumb {
+  transform: translateX(14px);
+}
+
+/* --- B1: Model Combobox --- */
+.model-combobox {
+  width: 100%;
+  min-width: 0;
+}
+
+.model-combobox-control {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.model-combobox-input {
+  padding-right: 32px;
+}
+
+.model-combobox-control.small .model-combobox-input {
+  padding-right: 30px;
+}
+
+.model-combobox-control.has-two-btns .model-combobox-input {
+  padding-right: 58px;
+}
+
+.model-combobox-actions {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.model-combobox-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-xs);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-3);
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.model-combobox-btn:hover:not(:disabled) {
+  background: var(--surface-control);
+  color: var(--ink-1);
+}
+
+.model-combobox-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.model-combobox-chevron {
+  transition: transform var(--dur-fast) ease;
+}
+
+.model-combobox-chevron.open {
+  transform: rotate(180deg);
+}
+
+.model-combobox-menu {
+  width: 100%;
+  min-width: 220px;
+  max-height: 248px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  z-index: 60;
+}
+
+.model-combobox-menu:focus {
+  outline: none;
+}
+
+.model-combobox-menu.compact {
+  min-width: 230px;
+}
+
+.model-combobox-hint-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px 6px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.model-combobox-group-label {
+  padding: 6px 8px 3px;
+  margin-top: 2px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-3);
+}
+
+.model-combobox-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  font-size: 12px;
+  color: var(--ink-1);
+  text-align: left;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.model-combobox-option.highlighted,
+.model-combobox-option:hover {
+  background: var(--surface-control);
+}
+
+.model-combobox-option.selected {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.model-combobox-option.selected.highlighted {
+  background: var(--accent-soft);
+}
+
+.model-combobox-option-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.model-combobox-empty,
+.model-combobox-footer {
+  padding: 7px 8px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.model-combobox-footer {
+  border-top: 1px solid var(--border-subtle);
+  margin-top: 2px;
+}
+
+/* --- B2: Profile Note & Custom Env Editor --- */
+.meta-note-counter {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.meta-note-counter.err {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.env-editor-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.env-editor-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.9fr) minmax(0, 1.3fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.env-editor-key {
+  font-size: 12px;
+}
+
+.env-editor-value-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.env-editor-value {
+  font-size: 12px;
+}
+
+.env-editor-value.has-toggle {
+  padding-right: 30px;
+}
+
+.env-value-eye-btn {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-xs);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-3);
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.env-value-eye-btn:hover:not(:disabled) {
+  background: var(--surface-control);
+  color: var(--ink-1);
+}
+
+.env-editor-remove {
+  width: 28px;
+  height: 28px;
+}
+
+.card-note-text {
+  font-size: 12px;
+  color: var(--ink-3);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* --- B3: Batch Connection Test --- */
+.batch-test-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 25px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-control);
+  border: 1px solid var(--border-control);
+  font-size: 11.5px;
+  font-weight: 560;
+  color: var(--ink-2);
+  white-space: nowrap;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.batch-test-btn:hover {
+  background: var(--surface-control-hover);
+  border-color: var(--border-strong);
+  color: var(--ink-1);
+}
+
+.batch-test-btn.running {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--accent);
+}
+
+.batch-summary-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 25px;
+  padding: 0 4px 0 9px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-well);
+  border: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+  font-weight: 560;
+  white-space: nowrap;
+}
+
+.batch-summary-seg {
+  display: inline-flex;
+  align-items: center;
+}
+
+.batch-summary-seg + .batch-summary-seg::before {
+  content: "·";
+  margin-right: 6px;
+  color: var(--ink-3);
+  font-weight: 400;
+}
+
+.batch-summary-seg.ok {
+  color: var(--ok);
+}
+
+.batch-summary-seg.err {
+  color: var(--danger);
+}
+
+.batch-summary-seg.warn {
+  color: var(--warn);
+}
+
+.batch-summary-clear {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-3);
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.batch-summary-clear:hover {
+  background: var(--surface-control-hover);
+  color: var(--ink-1);
+}
+
+.batch-pill {
+  flex-shrink: 0;
+  height: 20px;
+  padding: 0 7px;
+  font-size: 10.5px;
+}
+
+.batch-pill.queued,
+.batch-pill.running {
+  padding: 0 6px;
+}
+
+.batch-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ink-3);
+  opacity: 0.65;
+}
+
+/* --- B4: CLI Companion Card (Settings) --- */
+.cli-companion-card {
+  gap: 13px;
+}
+
+.cli-companion-paths {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-well);
+  border: 1px solid var(--border-subtle);
+}
+
+.cli-companion-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cli-cmd-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 5px 5px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-code);
+  border: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.cli-cmd-code {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--ink-1);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.cli-cmd-copy {
+  width: 26px;
+  height: 26px;
+}
+
+.cli-examples-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.cli-example-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-well);
+  border: 1px solid var(--border-subtle);
+  text-align: left;
+  min-width: 0;
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease;
+}
+
+.cli-example-btn:hover {
+  background: var(--surface-control-hover);
+  border-color: var(--border-control);
+}
+
+.cli-example-cmd {
+  font-size: 11.5px;
+  color: var(--ink-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.cli-example-label {
+  font-size: 11px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.cli-example-copy {
+  color: var(--ink-3);
+  flex-shrink: 0;
+  opacity: 0.7;
+}
+
+.cli-example-btn:hover .cli-example-copy {
+  color: var(--accent);
+  opacity: 1;
+}
+
+@media (max-width: 700px) {
+  .cli-examples-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* --- B5: Global Instructions & MCP Servers --- */
+.assets-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  color: var(--ink-3);
+}
+
+.assets-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.assets-subcard {
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+.assets-subcard-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.assets-subcard-title-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.assets-subcard-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-1);
+}
+
+.assets-micro-hint {
+  font-size: 11.5px;
+  margin: 0;
+}
+
+.assets-isolation-note {
+  margin: 0;
+  font-size: 11.5px;
+}
+
+.mcp-server-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mcp-server-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.mcp-server-row.disabled {
+  opacity: 0.62;
+}
+
+.mcp-server-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.mcp-server-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mcp-server-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mcp-transport-pill {
+  height: 18px;
+  padding: 0 6px;
+  font-size: 10px;
+  font-weight: 560;
+}
+
+.mcp-server-detail {
+  font-size: 11px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mcp-server-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.mcp-remove-btn {
+  width: 26px;
+  height: 26px;
+}
+
+.mcp-sync-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.mcp-sync-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mcp-source-select {
+  flex: 1;
+  min-width: 0;
+  padding-right: 28px;
+}
+
+.mcp-select-btn {
+  flex-shrink: 0;
+}
+
+.mcp-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.mcp-picker-item {
+  font-size: 12px;
+}
+
+.mcp-picker-name {
+  color: var(--ink-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mcp-picker-transport {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+

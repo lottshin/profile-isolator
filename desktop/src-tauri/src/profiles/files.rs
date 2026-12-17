@@ -88,7 +88,7 @@ pub fn save_profile_file_with(
     } else {
         content.to_string()
     };
-    if is_secret_file(&engine, which) {
+    if is_secret_file(&engine, which) || content_has_mcp(&data) {
         write_secret_text(&file, &data)?;
     } else {
         write_text(&file, &data)?;
@@ -196,6 +196,24 @@ pub(crate) fn ensure_profile_stubs(engine: &EngineInfo, dst: &Path) -> AppResult
     Ok(())
 }
 
+pub(crate) fn content_has_mcp(data: &str) -> bool {
+    data.contains("[mcp_servers") || data.contains("\"mcpServers\"") || data.contains("\"mcp\"")
+}
+
+fn is_restricted_file(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::symlink_metadata(path)
+            .is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o077) == 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 pub(crate) fn copy_profile_files(
     engine: &EngineInfo,
     src: &Path,
@@ -229,7 +247,12 @@ pub(crate) fn copy_profile_files(
     if prim_src.is_file() {
         if engine.key == "codex" {
             let raw = fs::read_to_string(&prim_src)?;
-            write_text(&prim_dst, &sanitize_codex(&raw))?;
+            let sanitized = sanitize_codex(&raw);
+            if content_has_mcp(&sanitized) || is_restricted_file(&prim_src) {
+                write_secret_text(&prim_dst, &sanitized)?;
+            } else {
+                write_text(&prim_dst, &sanitized)?;
+            }
         } else {
             copy_file_atomic(&prim_src, &prim_dst, true)?;
         }

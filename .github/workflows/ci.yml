@@ -5,9 +5,21 @@ on:
   push:
     branches:
       - main
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/PULL_REQUEST_TEMPLATE.md"
+      - "LICENSE"
   pull_request:
     branches:
       - main
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - ".github/ISSUE_TEMPLATE/**"
+      - ".github/PULL_REQUEST_TEMPLATE.md"
+      - "LICENSE"
   workflow_dispatch:
 
 permissions:
@@ -27,10 +39,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
@@ -246,7 +258,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Linux Tauri system dependencies
         if: matrix.os == 'ubuntu-latest'
@@ -316,7 +328,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Linux Tauri system dependencies
         if: matrix.os == 'ubuntu-latest'
@@ -333,7 +345,7 @@ jobs:
             patchelf
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
@@ -356,8 +368,12 @@ jobs:
 
       - name: Build Linux deb bundle
         if: matrix.os == 'ubuntu-latest'
+        shell: bash
         working-directory: desktop
-        run: npm run tauri build -- --bundles deb
+        run: |
+          set -euo pipefail
+          npm run tauri build -- --bundles deb
+          ./src-tauri/target/release/pi --version
 
       - name: Build macOS DMG bundle (${{ matrix.label }})
         if: matrix.os == 'macos-latest'
@@ -369,9 +385,23 @@ jobs:
         run: |
           set -euo pipefail
           bash ../scripts/build-macos-icon.sh
+          ICON_CONFIG='{"bundle":{"icon":["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico","icons/Assets.car"]}}'
+
+          echo "=== Building macOS binaries (${TARGET}) ==="
+          npm run tauri build -- --target "${TARGET}" --no-bundle --config "${ICON_CONFIG}"
+
+          PI_BIN="src-tauri/target/${TARGET}/release/pi"
+          if [ ! -x "${PI_BIN}" ]; then
+            echo "Expected executable pi binary missing: ${PI_BIN}" >&2
+            exit 1
+          fi
+          # Tauri signs Contents/MacOS/<main> before secondary [[bin]]s. On arm64 ld64
+          # auto-linker-signs pi, while on x86_64 it stays unsigned and fails codesign.
+          codesign --force --sign - "${PI_BIN}"
+
           max_attempts=3
           for attempt in $(seq 1 "${max_attempts}"); do
-            echo "=== macOS DMG build attempt ${attempt}/${max_attempts} (${TARGET}) ==="
+            echo "=== macOS DMG bundle attempt ${attempt}/${max_attempts} (${TARGET}) ==="
             open -g -a Finder || true
             sleep 2
             for vol in /Volumes/"Profile Isolator"*; do
@@ -380,29 +410,35 @@ jobs:
                 hdiutil detach "${vol}" -force || true
               fi
             done
+            rm -rf "src-tauri/target/${TARGET}/release/bundle/macos/Profile Isolator.app"
             rm -f "src-tauri/target/${TARGET}/release/bundle/macos"/rw.*.dmg \
                   "src-tauri/target/${TARGET}/release/bundle/dmg"/rw.*.dmg
 
-            if npm run tauri build -- --target "${TARGET}" --bundles dmg \
-              --config '{"bundle":{"icon":["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico","icons/Assets.car"]}}'; then
-              exit 0
+            if npm run tauri bundle -- --target "${TARGET}" --bundles dmg --config "${ICON_CONFIG}"; then
+              break
             else
               status=$?
             fi
 
             if [ "${attempt}" -lt "${max_attempts}" ]; then
-              echo "macOS DMG build attempt ${attempt} failed (exit ${status}); retrying in 5s..." >&2
+              echo "macOS DMG bundle attempt ${attempt} failed (exit ${status}); retrying in 5s..." >&2
               sleep 5
             else
-              echo "macOS DMG build failed after ${max_attempts} attempts (exit ${status})." >&2
+              echo "macOS DMG bundle failed after ${max_attempts} attempts (exit ${status})." >&2
               exit "${status}"
             fi
           done
 
       - name: Build Windows portable exe & NSIS installer
         if: matrix.os == 'windows-latest'
+        shell: pwsh
         working-directory: desktop
-        run: npm run tauri build -- --bundles nsis
+        run: |
+          $ErrorActionPreference = "Stop"
+          npm run tauri build -- --bundles nsis
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\src-tauri\target\release\pi.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Stage Linux preview artifacts
         if: matrix.os == 'ubuntu-latest'
@@ -416,7 +452,15 @@ jobs:
             echo "No .deb bundle found" >&2
             exit 1
           fi
+          deb_contents=$(dpkg-deb -c "${deb}")
+          if ! grep -qE '(\./)?usr/bin/pi$' <<< "${deb_contents}"; then
+            echo "Expected /usr/bin/pi missing inside ${deb}" >&2
+            printf '%s\n' "${deb_contents}" >&2
+            exit 1
+          fi
           cp "${deb}" dist-preview/ProfileIsolator-linux-x86_64.deb
+          cp desktop/src-tauri/target/release/pi dist-preview/pi-linux-x86_64
+          chmod +x dist-preview/pi-linux-x86_64
           ls -lh dist-preview/
 
       - name: Stage macOS preview artifact
@@ -444,8 +488,11 @@ jobs:
           $ErrorActionPreference = "Stop"
           $exe = "desktop/src-tauri/target/release/ai_cli_profile_isolator.exe"
           if (-not (Test-Path $exe)) { throw "Missing build output: $exe" }
+          $piExe = "desktop/src-tauri/target/release/pi.exe"
+          if (-not (Test-Path $piExe)) { throw "Missing build output: $piExe" }
           New-Item -ItemType Directory -Force -Path "dist-preview" | Out-Null
           Copy-Item $exe "dist-preview/ProfileIsolator.exe" -Force
+          Copy-Item $piExe "dist-preview/pi.exe" -Force
           $setup = Get-ChildItem "desktop/src-tauri/target/release/bundle/nsis" -Filter "*.exe" -File |
             Sort-Object LastWriteTime -Descending |
             Select-Object -First 1
@@ -454,7 +501,7 @@ jobs:
           Get-ChildItem dist-preview -File | Format-Table Name, Length
 
       - name: Upload preview installer (${{ matrix.label }})
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: preview-${{ matrix.label }}
           path: dist-preview/*

@@ -1,5 +1,8 @@
 import type { EngineInfo, PlatformOs } from "../types/api";
 import { joinOsPath } from "./platform";
+import { CONTROL_CHAR_RE, isReservedEnvKey, validateEnvKey } from "./validation";
+
+export type ShellKind = "posix" | "powershell" | "cmd";
 
 export interface EnvPair {
   key: string;
@@ -10,10 +13,12 @@ export interface BuildLaunchCommandOptions {
   engine: Pick<EngineInfo, "key" | "homeEnv" | "commandNames" | "extraEnvVars">;
   profilePath: string;
   platformOs: PlatformOs;
+  shell?: ShellKind | "auto";
   workDir?: string | null;
   cliArgs?: string | null;
   runCli?: boolean;
   scrubConflictingEnv?: boolean;
+  extraEnv?: Record<string, string> | null;
 }
 
 /**
@@ -90,10 +95,50 @@ export function quotePosix(value: string): string {
 
 /**
  * Single-quotes a string safely for Windows PowerShell.
- * Internal single quotes are doubled: ''
+ * Doubles ASCII apostrophe and PowerShell Unicode single-quote delimiters (U+2018–U+201B).
  */
 export function quotePowerShell(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
+  return `'${value.replace(/['\u2018-\u201B]/g, "$&$&")}'`;
+}
+
+export const UNSAFE_CMD_RE = /[%!"\u0000-\u001F\u007F-\u009F]/;
+
+/**
+ * Validates a value for safe inclusion inside Windows cmd.exe double-quoted arguments
+ * such as `set "KEY=VAL"` and `cd /d "DIR"`. Rejects `%`, `!`, `"`, and control chars
+ * rather than emitting corrupting/unsafe `%%` or `""` sequences.
+ */
+export function quoteCmd(value: string, label = "Value"): string {
+  if (UNSAFE_CMD_RE.test(value)) {
+    throw new Error(
+      `${label} contains characters that cannot be safely emitted for cmd.exe (%, !, ", or control characters). Use PowerShell or \`pi run\` instead.`
+    );
+  }
+  return value;
+}
+
+/**
+ * Filters and sorts optional per-profile extra env vars, dropping invalid syntax,
+ * reserved isolation/loader keys, duplicate keys (case-insensitive), and C0/C1 control-char values.
+ */
+export function sanitizeExtraEnvPairs(
+  extraEnv: Record<string, string> | null | undefined,
+  existingKeys: ReadonlySet<string> = new Set()
+): EnvPair[] {
+  if (!extraEnv) return [];
+  const seen = new Set<string>(Array.from(existingKeys, (k) => k.toUpperCase()));
+  const pairs: EnvPair[] = [];
+  for (const rawKey of Object.keys(extraEnv).sort()) {
+    const key = rawKey.trim();
+    if (isReservedEnvKey(key) || validateEnvKey(rawKey) !== null) continue;
+    const upper = key.toUpperCase();
+    if (seen.has(upper)) continue;
+    const value = extraEnv[rawKey];
+    if (typeof value !== "string" || CONTROL_CHAR_RE.test(value)) continue;
+    seen.add(upper);
+    pairs.push({ key, value });
+  }
+  return pairs;
 }
 
 /**
@@ -137,25 +182,54 @@ export function getEngineEnvPairs(
  * (or exports the isolated environment) inside the profile's exact isolated env.
  *
  * When `scrubConflictingEnv` is true (default), unsets conflicting host env vars
- * before applying profile-scoped env vars.
+ * before applying profile-scoped env vars. Valid, non-reserved `extraEnv` entries
+ * are appended after the engine isolation variables (and after scrubbing).
  */
 export function buildIsolatedLaunchCommand({
   engine,
   profilePath,
   platformOs,
+  shell = "auto",
   workDir,
   cliArgs,
   runCli = true,
   scrubConflictingEnv = true,
+  extraEnv,
 }: BuildLaunchCommandOptions): string {
-  const envPairs = getEngineEnvPairs(engine, profilePath, platformOs);
+  const resolvedShell: ShellKind =
+    shell && shell !== "auto" ? shell : platformOs === "windows" ? "powershell" : "posix";
+  const effectiveOs: PlatformOs =
+    resolvedShell === "powershell" || resolvedShell === "cmd" ? "windows" : platformOs === "windows" ? "linux" : platformOs;
+  const enginePairs = getEngineEnvPairs(engine, profilePath, effectiveOs);
+  const extraPairs = sanitizeExtraEnvPairs(extraEnv, new Set(enginePairs.map((p) => p.key)));
+  const envPairs = [...enginePairs, ...extraPairs];
   const unsetVars = scrubConflictingEnv ? getConflictingEnvVars(engine.key) : [];
   const cmdName = engine.commandNames[0] || engine.key;
   const trimmedWorkDir = workDir?.trim() || "";
   const trimmedArgs = cliArgs?.trim() || "";
   const cliInvocation = trimmedArgs ? `${cmdName} ${trimmedArgs}` : cmdName;
 
-  if (platformOs === "windows") {
+  if (resolvedShell === "cmd") {
+    // Unconditional `&` with no trailing space avoids assigning a space to `set KEY=`
+    // and prevents ERRORLEVEL=1 from an undefined variable from aborting later commands.
+    const unsetPrefix =
+      unsetVars.length > 0 ? `${unsetVars.map((key) => `set ${key}=`).join("&")}&` : "";
+    const segments: string[] = [];
+    if (trimmedWorkDir) {
+      segments.push(`cd /d "${quoteCmd(trimmedWorkDir, "Working directory")}"`);
+    }
+    for (const pair of envPairs) {
+      segments.push(
+        `set "${pair.key}=${quoteCmd(pair.value, `Environment variable '${pair.key}'`)}"`
+      );
+    }
+    if (runCli) {
+      segments.push(cliInvocation);
+    }
+    return `${unsetPrefix}${segments.join(" && ")}`;
+  }
+
+  if (resolvedShell === "powershell") {
     const segments: string[] = [];
     if (trimmedWorkDir) {
       segments.push(`cd ${quotePowerShell(trimmedWorkDir)}`);
@@ -179,7 +253,7 @@ export function buildIsolatedLaunchCommand({
       .map((pair) => `export ${pair.key}=${quotePosix(pair.value)}`)
       .join(" && ");
     const mainPart = trimmedWorkDir
-      ? `cd ${quotePosix(trimmedWorkDir)} && ${exportCmd}`
+      ? `cd -- ${quotePosix(trimmedWorkDir)} && ${exportCmd}`
       : exportCmd;
     return `${unsetPrefix}${mainPart}`;
   }
@@ -189,9 +263,10 @@ export function buildIsolatedLaunchCommand({
     .join(" ");
   const launchPart = `${envPrefix} ${cliInvocation}`;
   const mainPart = trimmedWorkDir
-    ? `cd ${quotePosix(trimmedWorkDir)} && ${launchPart}`
+    ? `cd -- ${quotePosix(trimmedWorkDir)} && ${launchPart}`
     : launchPart;
   return `${unsetPrefix}${mainPart}`;
 }
 
 export const buildIsolatedShellCommand = buildIsolatedLaunchCommand;
+export const buildShellCommand = buildIsolatedLaunchCommand;

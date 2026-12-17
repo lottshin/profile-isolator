@@ -3,6 +3,7 @@ import { useI18n } from "../../../i18n";
 import { parseClaudeConfig, patchClaudeConfig } from "../../../lib/parsers";
 import { ChevronRightIcon } from "../../ui/Icons";
 import { SecretApiKeyField, TextField } from "./FormPrimitives";
+import { ModelCombobox } from "./ModelCombobox";
 
 interface ClaudeFormProps {
   configDraft: string;
@@ -10,6 +11,11 @@ interface ClaudeFormProps {
   onSwitchToRawSecondary: () => void;
   onCopyText: (value: string) => void;
   apiKeyInputRef: RefObject<HTMLInputElement | null>;
+  availableModels?: readonly string[];
+  presetModels?: readonly string[];
+  fetchingModels?: boolean;
+  onFetchModels?: () => void;
+  disabled?: boolean;
 }
 
 export function ClaudeForm({
@@ -18,6 +24,11 @@ export function ClaudeForm({
   onSwitchToRawSecondary,
   onCopyText,
   apiKeyInputRef,
+  availableModels = [],
+  presetModels = [],
+  fetchingModels = false,
+  onFetchModels,
+  disabled = false,
 }: ClaudeFormProps) {
   const { dict, fmt } = useI18n();
   const [tiersExpanded, setTiersExpanded] = useState(false);
@@ -38,16 +49,20 @@ export function ClaudeForm({
         mono
       />
 
-      <TextField
+      <ModelCombobox
         id="inspector-model"
         label={dict.inspector.modelLabel}
         value={cfg.model}
         onChange={(v) => onConfigDraftChange(patchClaudeConfig(configDraft, { model: v }))}
         placeholder={dict.inspector.modelPlaceholderClaude}
-        mono
+        models={availableModels}
+        presetModels={presetModels}
+        fetchingModels={fetchingModels}
+        onFetchModels={onFetchModels}
+        disabled={disabled}
       />
 
-      <div className="disclosure-block">
+      <div className={`disclosure-block${tiersExpanded ? " open" : ""}`}>
         <button
           type="button"
           className="disclosure-trigger"
@@ -68,7 +83,7 @@ export function ClaudeForm({
         {tiersExpanded && (
           <div className="disclosure-body">
             <div className="form-grid-3">
-              <TextField
+              <ModelCombobox
                 id="inspector-opus"
                 label={dict.inspector.opusModel}
                 value={cfg.opusModel}
@@ -76,10 +91,14 @@ export function ClaudeForm({
                   onConfigDraftChange(patchClaudeConfig(configDraft, { opusModel: v }))
                 }
                 placeholder="claude-opus-4-1"
-                mono
+                models={availableModels}
+                presetModels={presetModels}
+                fetchingModels={fetchingModels}
+                onFetchModels={onFetchModels}
+                disabled={disabled}
                 small
               />
-              <TextField
+              <ModelCombobox
                 id="inspector-sonnet"
                 label={dict.inspector.sonnetModel}
                 value={cfg.sonnetModel}
@@ -87,10 +106,14 @@ export function ClaudeForm({
                   onConfigDraftChange(patchClaudeConfig(configDraft, { sonnetModel: v }))
                 }
                 placeholder="claude-sonnet-4-5"
-                mono
+                models={availableModels}
+                presetModels={presetModels}
+                fetchingModels={fetchingModels}
+                onFetchModels={onFetchModels}
+                disabled={disabled}
                 small
               />
-              <TextField
+              <ModelCombobox
                 id="inspector-haiku"
                 label={dict.inspector.haikuModel}
                 value={cfg.haikuModel}
@@ -98,8 +121,13 @@ export function ClaudeForm({
                   onConfigDraftChange(patchClaudeConfig(configDraft, { haikuModel: v }))
                 }
                 placeholder="claude-haiku-3-5"
-                mono
+                models={availableModels}
+                presetModels={presetModels}
+                fetchingModels={fetchingModels}
+                onFetchModels={onFetchModels}
+                disabled={disabled}
                 small
+                menuAlign="right"
               />
             </div>
           </div>

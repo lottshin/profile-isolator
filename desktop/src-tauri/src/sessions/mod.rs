@@ -25,7 +25,13 @@ pub const PROFILE_META_FILE: &str = ".profile-meta.json";
 
 /// Read the raw explicit `sessionPolicy` from `<profile>/.profile-meta.json`, if valid.
 pub fn read_explicit_session_policy(profile_dir: &Path) -> Option<String> {
+    if is_link(profile_dir) {
+        return None;
+    }
     let path = profile_dir.join(PROFILE_META_FILE);
+    if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+        return None;
+    }
     let raw = fs::read_to_string(&path).ok()?;
     let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
     let policy = val.get("sessionPolicy")?.as_str()?.trim();
@@ -38,22 +44,12 @@ pub fn read_explicit_session_policy(profile_dir: &Path) -> Option<String> {
 
 /// Persist `sessionPolicy` atomically into `<profile>/.profile-meta.json`.
 pub fn write_session_policy(profile_dir: &Path, policy: &str) -> AppResult<()> {
-    let path = profile_dir.join(PROFILE_META_FILE);
-    let mut obj = if path.is_file() {
-        fs::read_to_string(&path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default()
-    } else {
-        serde_json::Map::new()
-    };
-    obj.insert(
-        "sessionPolicy".to_string(),
-        serde_json::Value::String(policy.to_string()),
-    );
-    let raw = serde_json::to_string_pretty(&serde_json::Value::Object(obj))?;
-    write_file_atomic(&path, format!("{raw}\n").as_bytes(), false)
+    crate::profiles::meta::update_profile_meta_json(profile_dir, |obj| {
+        obj.insert(
+            "sessionPolicy".to_string(),
+            serde_json::Value::String(policy.to_string()),
+        );
+    })
 }
 
 fn read_project_view_cwd(profile_dir: &Path) -> Option<String> {

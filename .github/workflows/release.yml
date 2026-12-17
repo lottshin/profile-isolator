@@ -35,10 +35,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
 
@@ -79,10 +79,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
@@ -114,6 +114,9 @@ jobs:
             Write-Host "Building Windows portable executable only (--no-bundle)..."
             npm run tauri build -- --no-bundle
           }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\src-tauri\target\release\pi.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Stage Windows release assets
         working-directory: ${{ github.workspace }}
@@ -125,10 +128,15 @@ jobs:
           if (-not (Test-Path $releaseExe)) {
             throw "Missing build output: $releaseExe"
           }
+          $piExe = "desktop/src-tauri/target/release/pi.exe"
+          if (-not (Test-Path $piExe)) {
+            throw "Missing build output: $piExe"
+          }
 
           New-Item -ItemType Directory -Force -Path "dist-release" | Out-Null
           $stage = New-Item -ItemType Directory -Force -Path "dist-stage/ProfileIsolator"
           Copy-Item $releaseExe (Join-Path $stage.FullName "ProfileIsolator.exe") -Force
+          Copy-Item $piExe (Join-Path $stage.FullName "pi.exe") -Force
           Copy-Item "packaging/README-PORTABLE.txt" (Join-Path $stage.FullName "README-PORTABLE.txt") -Force
 
           $zip = "dist-release/ProfileIsolator-windows-x64-portable.zip"
@@ -155,7 +163,7 @@ jobs:
           Get-ChildItem dist-release -File | Format-Table Name, Length, LastWriteTime
 
       - name: Upload Windows assets
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-windows
           path: dist-release/*
@@ -177,10 +185,10 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
@@ -210,9 +218,23 @@ jobs:
         run: |
           set -euo pipefail
           bash ../scripts/build-macos-icon.sh
+          ICON_CONFIG='{"bundle":{"icon":["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico","icons/Assets.car"]}}'
+
+          echo "=== Building macOS binaries (${TARGET}) ==="
+          npm run tauri build -- --target "${TARGET}" --no-bundle --config "${ICON_CONFIG}"
+
+          PI_BIN="src-tauri/target/${TARGET}/release/pi"
+          if [ ! -x "${PI_BIN}" ]; then
+            echo "Expected executable pi binary missing: ${PI_BIN}" >&2
+            exit 1
+          fi
+          # Tauri signs Contents/MacOS/<main> before secondary [[bin]]s. On arm64 ld64
+          # auto-linker-signs pi, while on x86_64 it stays unsigned and fails codesign.
+          codesign --force --sign - "${PI_BIN}"
+
           max_attempts=3
           for attempt in $(seq 1 "${max_attempts}"); do
-            echo "=== macOS DMG build attempt ${attempt}/${max_attempts} (${TARGET}) ==="
+            echo "=== macOS DMG bundle attempt ${attempt}/${max_attempts} (${TARGET}) ==="
             open -g -a Finder || true
             sleep 2
             for vol in /Volumes/"Profile Isolator"*; do
@@ -221,21 +243,21 @@ jobs:
                 hdiutil detach "${vol}" -force || true
               fi
             done
+            rm -rf "src-tauri/target/${TARGET}/release/bundle/macos/Profile Isolator.app"
             rm -f "src-tauri/target/${TARGET}/release/bundle/macos"/rw.*.dmg \
                   "src-tauri/target/${TARGET}/release/bundle/dmg"/rw.*.dmg
 
-            if npm run tauri build -- --target "${TARGET}" --bundles dmg \
-              --config '{"bundle":{"icon":["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico","icons/Assets.car"]}}'; then
-              exit 0
+            if npm run tauri bundle -- --target "${TARGET}" --bundles dmg --config "${ICON_CONFIG}"; then
+              break
             else
               status=$?
             fi
 
             if [ "${attempt}" -lt "${max_attempts}" ]; then
-              echo "macOS DMG build attempt ${attempt} failed (exit ${status}); retrying in 5s..." >&2
+              echo "macOS DMG bundle attempt ${attempt} failed (exit ${status}); retrying in 5s..." >&2
               sleep 5
             else
-              echo "macOS DMG build failed after ${max_attempts} attempts (exit ${status})." >&2
+              echo "macOS DMG bundle failed after ${max_attempts} attempts (exit ${status})." >&2
               exit "${status}"
             fi
           done
@@ -258,7 +280,7 @@ jobs:
           ls -lh dist-release/
 
       - name: Upload macOS asset
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-macos-${{ matrix.arch_label }}
           path: dist-release/*.dmg
@@ -273,7 +295,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Linux Tauri & bundling dependencies
         run: |
@@ -291,7 +313,7 @@ jobs:
             squashfs-tools
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
@@ -311,13 +333,18 @@ jobs:
         run: npm ci
 
       - name: Build Linux AppImage and deb bundles
+        shell: bash
         working-directory: desktop
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
           NO_STRIP: "true"
-        run: npm run tauri build -- --bundles appimage,deb
+        run: |
+          set -euo pipefail
+          npm run tauri build -- --bundles appimage,deb
+          ./src-tauri/target/release/pi --version
 
       - name: Stage Linux release assets
+        shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist-release
@@ -331,13 +358,19 @@ jobs:
             echo "No .deb bundle found" >&2
             exit 1
           fi
+          deb_contents=$(dpkg-deb -c "${deb}")
+          if ! grep -qE '(\./)?usr/bin/pi$' <<< "${deb_contents}"; then
+            echo "Expected /usr/bin/pi missing inside ${deb}" >&2
+            printf '%s\n' "${deb_contents}" >&2
+            exit 1
+          fi
           cp "${appimage}" "dist-release/ProfileIsolator-linux-x86_64.AppImage"
           chmod +x "dist-release/ProfileIsolator-linux-x86_64.AppImage"
           cp "${deb}" "dist-release/ProfileIsolator-linux-x86_64.deb"
           ls -lh dist-release/
 
       - name: Upload Linux assets
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-linux
           path: dist-release/*
@@ -356,7 +389,7 @@ jobs:
 
     steps:
       - name: Download all platform assets
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: release-*
           path: dist-release
@@ -377,7 +410,7 @@ jobs:
           ls -lh
 
       - name: Upload combined release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ProfileIsolator-all-platforms
           path: dist-release/*
@@ -426,7 +459,7 @@ jobs:
             echo "| Platform | File | Notes |"
             echo "|----------|------|-------|"
             echo '| Windows (x64) | `ProfileIsolator.exe` | Portable single-file exe (requires WebView2; preinstalled on Win11) |'
-            echo '| Windows (x64) | `ProfileIsolator-windows-x64-portable.zip` | Portable exe + quick-start readme |'
+            echo '| Windows (x64) | `ProfileIsolator-windows-x64-portable.zip` | ProfileIsolator.exe + pi.exe CLI + quick-start readme |'
             if [ -n "${INSTALLER_ROW}" ]; then
               echo "${INSTALLER_ROW}"
             fi
@@ -442,7 +475,7 @@ jobs:
             echo 'brew install --cask lottshin/tap/profile-isolator'
             echo '```'
             echo ""
-            echo 'Auto-detects Apple Silicon / Intel, verifies SHA-256, and clears macOS `com.apple.quarantine` via `postflight_steps`. Upgrade with `brew upgrade --cask profile-isolator`.'
+            echo 'Auto-detects Apple Silicon / Intel, verifies SHA-256, and clears macOS `com.apple.quarantine` via `postflight_steps`. Upgrade with `brew update && brew upgrade --cask profile-isolator`.'
             echo ""
             echo "### Windows (Scoop)"
             echo ""
@@ -458,6 +491,7 @@ jobs:
             echo "- **Windows**: Portable exe needs no installation; NSIS setup is optional."
             echo '- **macOS (manual `.dmg`)**: Ad-hoc signed, not Apple-notarized — drag to `/Applications` and click **System Settings → Privacy & Security → Open Anyway**, or run `xattr -cr "/Applications/Profile Isolator.app"`.'
             echo '- **Linux**: For AppImage run `chmod +x ProfileIsolator-linux-x86_64.AppImage && ./ProfileIsolator-linux-x86_64.AppImage`; for `.deb` run `sudo apt install ./ProfileIsolator-linux-x86_64.deb`.'
+            echo '- **`pi` CLI companion**: Bundled for terminal workflows (`pi ls`, `pi run`, `pi env`, `pi test`, `pi doctor`). Added to `PATH` automatically by Homebrew, Scoop, and `.deb` (`/usr/bin/pi`); also included in `Profile Isolator.app/Contents/MacOS/pi`, the NSIS install directory, and `ProfileIsolator-windows-x64-portable.zip`.'
             echo "- Close running AI CLI windows before renaming profiles or migrating profile directories."
             echo ""
             echo "### Verify Checksums"
@@ -569,6 +603,7 @@ jobs:
             depends_on :macos
 
             app "Profile Isolator.app"
+            binary "#{appdir}/Profile Isolator.app/Contents/MacOS/pi"
 
             postflight_steps do
               run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/Profile Isolator.app"]
@@ -656,7 +691,7 @@ jobs:
                 "hash": "${WIN_ZIP_SHA}"
               }
             },
-            "bin": "ProfileIsolator.exe",
+            "bin": ["ProfileIsolator.exe", "pi.exe"],
             "shortcuts": [
               [
                 "ProfileIsolator.exe",

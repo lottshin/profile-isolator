@@ -448,13 +448,15 @@ pub(crate) fn extract_saved_api_key(
     extract_saved_credential(engine, profile_dir, model_hint).map(|(k, _)| k)
 }
 
+const MAX_RETURNED_MODELS: usize = 1000;
+
 fn parse_models_response(
     engine_key: &str,
     body: &str,
     target_model: Option<&str>,
-) -> (Option<usize>, Option<bool>) {
+) -> (Option<usize>, Option<bool>, Vec<String>) {
     let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
-        return (None, None);
+        return (None, None, Vec::new());
     };
 
     let ids: Vec<String> = if let Some(arr) = val.get("data").and_then(|v| v.as_array()) {
@@ -472,7 +474,7 @@ fn parse_models_response(
             .map(|name| name.strip_prefix("models/").unwrap_or(name).to_string())
             .collect()
     } else {
-        return (None, None);
+        return (None, None, Vec::new());
     };
 
     let count = Some(ids.len());
@@ -483,7 +485,8 @@ fn parse_models_response(
         } else {
             trimmed
         };
-        ids.iter().any(|id| {
+        ids.iter().any(|raw_id| {
+            let id = raw_id.trim();
             id == normalized
                 || (engine_key == "opencode"
                     && normalized
@@ -492,7 +495,125 @@ fn parse_models_response(
         })
     });
 
-    (count, found)
+    let mut seen = std::collections::HashSet::new();
+    let mut models = Vec::with_capacity(ids.len().min(MAX_RETURNED_MODELS));
+    for raw_id in &ids {
+        let trimmed = raw_id.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed) {
+            models.push(trimmed.to_string());
+            if models.len() >= MAX_RETURNED_MODELS {
+                break;
+            }
+        }
+    }
+
+    (count, found, models)
+}
+
+fn lookup_proxy_override<'a>(
+    env: &'a std::collections::BTreeMap<String, String>,
+    upper: &str,
+    lower: &str,
+) -> Option<&'a str> {
+    if let Some(v) = env.get(upper) {
+        return Some(v.trim());
+    }
+    if let Some(v) = env.get(lower) {
+        return Some(v.trim());
+    }
+    env.iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(upper))
+        .map(|(_, v)| v.trim())
+}
+
+fn lookup_host_proxy_env(resolver: &PathResolver, upper: &str, lower: &str) -> Option<String> {
+    resolver
+        .env_var(upper)
+        .or_else(|| resolver.env_var(lower))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn is_supported_http_proxy_url(raw: &str) -> bool {
+    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let lower = raw.to_ascii_lowercase();
+    let Some(rest) = lower
+        .strip_prefix("http://")
+        .or_else(|| lower.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    !host_port.is_empty() && !host_port.starts_with(':')
+}
+
+fn apply_profile_proxies(
+    mut builder: reqwest::blocking::ClientBuilder,
+    resolver: &PathResolver,
+    extra_env: &std::collections::BTreeMap<String, String>,
+) -> Result<(reqwest::blocking::ClientBuilder, bool), &'static str> {
+    let http_ov = lookup_proxy_override(extra_env, "HTTP_PROXY", "http_proxy");
+    let https_ov = lookup_proxy_override(extra_env, "HTTPS_PROXY", "https_proxy");
+    let all_ov = lookup_proxy_override(extra_env, "ALL_PROXY", "all_proxy");
+    let no_ov = lookup_proxy_override(extra_env, "NO_PROXY", "no_proxy");
+
+    if http_ov.is_none() && https_ov.is_none() && all_ov.is_none() && no_ov.is_none() {
+        return Ok((builder, false));
+    }
+
+    // At least one proxy key is present in the profile override map (including NO_PROXY-only
+    // or explicit empty strings): suppress reqwest's default system proxy lookup and merge with
+    // host env explicitly so absent keys inherit while empty strings disable the host proxy.
+    builder = builder.no_proxy();
+
+    let resolve_effective = |ov: Option<&str>, upper: &str, lower: &str| -> Option<String> {
+        match ov {
+            Some("") => None,
+            Some(v) => Some(v.to_string()),
+            None => lookup_host_proxy_env(resolver, upper, lower),
+        }
+    };
+
+    let no_proxy_raw = resolve_effective(no_ov, "NO_PROXY", "no_proxy");
+    let no_proxy = no_proxy_raw
+        .as_deref()
+        .and_then(reqwest::NoProxy::from_string);
+
+    if let Some(url) = resolve_effective(http_ov, "HTTP_PROXY", "http_proxy") {
+        if !is_supported_http_proxy_url(&url) {
+            return Err("Invalid proxy URL");
+        }
+        let proxy = reqwest::Proxy::http(&url)
+            .map_err(|_| "Invalid proxy URL")?
+            .no_proxy(no_proxy.clone());
+        builder = builder.proxy(proxy);
+    }
+    if let Some(url) = resolve_effective(https_ov, "HTTPS_PROXY", "https_proxy") {
+        if !is_supported_http_proxy_url(&url) {
+            return Err("Invalid proxy URL");
+        }
+        let proxy = reqwest::Proxy::https(&url)
+            .map_err(|_| "Invalid proxy URL")?
+            .no_proxy(no_proxy.clone());
+        builder = builder.proxy(proxy);
+    }
+    if let Some(url) = resolve_effective(all_ov, "ALL_PROXY", "all_proxy") {
+        if !is_supported_http_proxy_url(&url) {
+            return Err("Invalid proxy URL");
+        }
+        let proxy = reqwest::Proxy::all(&url)
+            .map_err(|_| "Invalid proxy URL")?
+            .no_proxy(no_proxy);
+        builder = builder.proxy(proxy);
+    }
+
+    Ok((builder, true))
 }
 
 fn sanitize_network_error(err: &reqwest::Error) -> String {
@@ -578,6 +699,7 @@ pub fn test_connection(
     model: Option<&str>,
     profile_name: Option<&str>,
     auth_header: Option<&str>,
+    proxy_env: Option<&std::collections::BTreeMap<String, String>>,
 ) -> AppResult<ConnectionTestResult> {
     test_connection_with(
         &PathResolver::system(),
@@ -587,9 +709,11 @@ pub fn test_connection(
         model,
         profile_name,
         auth_header,
+        proxy_env,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn test_connection_with(
     resolver: &PathResolver,
     engine_key: &str,
@@ -598,6 +722,7 @@ pub fn test_connection_with(
     model: Option<&str>,
     profile_name: Option<&str>,
     auth_header: Option<&str>,
+    proxy_env: Option<&std::collections::BTreeMap<String, String>>,
 ) -> AppResult<ConnectionTestResult> {
     let engine = get_engine(engine_key)?;
 
@@ -646,6 +771,7 @@ pub fn test_connection_with(
                     message: msg,
                     model_count: None,
                     model_found: None,
+                    models: Vec::new(),
                 });
             }
         };
@@ -683,16 +809,68 @@ pub fn test_connection_with(
             message: "API key is missing".into(),
             model_count: None,
             model_found: None,
+            models: Vec::new(),
         });
     };
 
-    let client = reqwest::blocking::Client::builder()
+    let mut builder = reqwest::blocking::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(PROBE_TIMEOUT)
         .redirect(same_origin_redirect_policy(3))
-        .user_agent(user_agent())
-        .build()
-        .map_err(|e| AppError::Message(format!("Failed to initialize HTTP client: {e}")))?;
+        .user_agent(user_agent());
+
+    let saved_meta_env;
+    let effective_proxy_env = if let Some(map) = proxy_env {
+        Some(map)
+    } else if let Some(dir) = profile_dir.as_deref() {
+        saved_meta_env = crate::profiles::meta::read_profile_meta_validated(dir).extra_env;
+        Some(&saved_meta_env)
+    } else {
+        None
+    };
+
+    let mut has_custom_proxy = false;
+    if let Some(env_map) = effective_proxy_env {
+        match apply_profile_proxies(builder, resolver, env_map) {
+            Ok((next_builder, applied)) => {
+                builder = next_builder;
+                has_custom_proxy = applied;
+            }
+            Err(msg) => {
+                return Ok(ConnectionTestResult {
+                    ok: false,
+                    status_code: None,
+                    latency_ms: 0,
+                    endpoint,
+                    message: msg.into(),
+                    model_count: None,
+                    model_found: None,
+                    models: Vec::new(),
+                });
+            }
+        }
+    }
+
+    let client = match builder.build() {
+        Ok(c) => c,
+        Err(_) if has_custom_proxy => {
+            return Ok(ConnectionTestResult {
+                ok: false,
+                status_code: None,
+                latency_ms: 0,
+                endpoint,
+                message: "Invalid proxy URL".into(),
+                model_count: None,
+                model_found: None,
+                models: Vec::new(),
+            });
+        }
+        Err(e) => {
+            return Err(AppError::Message(format!(
+                "Failed to initialize HTTP client: {e}"
+            )));
+        }
+    };
 
     let mut req = client
         .get(&endpoint)
@@ -722,7 +900,7 @@ pub fn test_connection_with(
                 let mut buf = Vec::new();
                 let _ = resp.take(MAX_PROBE_BODY_BYTES).read_to_end(&mut buf);
                 let body = String::from_utf8_lossy(&buf);
-                let (model_count, model_found) =
+                let (model_count, model_found, models) =
                     parse_models_response(&engine.key, &body, model_trimmed);
                 let message = match model_count {
                     Some(1) => format!("HTTP {code} · 1 model"),
@@ -737,6 +915,7 @@ pub fn test_connection_with(
                     message,
                     model_count,
                     model_found,
+                    models,
                 })
             } else if code == 401 || code == 403 {
                 Ok(ConnectionTestResult {
@@ -747,6 +926,7 @@ pub fn test_connection_with(
                     message: format!("Authentication failed (HTTP {code})"),
                     model_count: None,
                     model_found: None,
+                    models: Vec::new(),
                 })
             } else if code == 404 {
                 Ok(ConnectionTestResult {
@@ -757,6 +937,7 @@ pub fn test_connection_with(
                     message: "Endpoint not found (HTTP 404)".into(),
                     model_count: None,
                     model_found: None,
+                    models: Vec::new(),
                 })
             } else if code == 429 {
                 Ok(ConnectionTestResult {
@@ -767,6 +948,7 @@ pub fn test_connection_with(
                     message: "Rate limited (HTTP 429) — endpoint reachable & key accepted".into(),
                     model_count: None,
                     model_found: None,
+                    models: Vec::new(),
                 })
             } else if status.is_redirection() {
                 Ok(ConnectionTestResult {
@@ -777,6 +959,7 @@ pub fn test_connection_with(
                     message: format!("Cross-origin redirect blocked (HTTP {code})"),
                     model_count: None,
                     model_found: None,
+                    models: Vec::new(),
                 })
             } else {
                 Ok(ConnectionTestResult {
@@ -787,6 +970,7 @@ pub fn test_connection_with(
                     message: format!("HTTP {code}"),
                     model_count: None,
                     model_found: None,
+                    models: Vec::new(),
                 })
             }
         }
@@ -803,6 +987,7 @@ pub fn test_connection_with(
                 message,
                 model_count: None,
                 model_found: None,
+                models: Vec::new(),
             })
         }
     }
@@ -1130,26 +1315,42 @@ mod tests {
         let openai = r#"{"data":[{"id":"gpt-5.4"},{"id":"gpt-4o-mini"}]}"#;
         assert_eq!(
             parse_models_response("codex", openai, Some("gpt-5.4")),
-            (Some(2), Some(true))
+            (
+                Some(2),
+                Some(true),
+                vec!["gpt-5.4".into(), "gpt-4o-mini".into()]
+            )
         );
         assert_eq!(
             parse_models_response("codex", openai, Some("missing")),
-            (Some(2), Some(false))
+            (
+                Some(2),
+                Some(false),
+                vec!["gpt-5.4".into(), "gpt-4o-mini".into()]
+            )
         );
         assert_eq!(
             parse_models_response("codex", openai, None),
-            (Some(2), None)
+            (Some(2), None, vec!["gpt-5.4".into(), "gpt-4o-mini".into()])
         );
 
         let gemini =
             r#"{"models":[{"name":"models/gemini-2.5-pro"},{"name":"models/gemini-2.5-flash"}]}"#;
         assert_eq!(
             parse_models_response("gemini", gemini, Some("gemini-2.5-pro")),
-            (Some(2), Some(true))
+            (
+                Some(2),
+                Some(true),
+                vec!["gemini-2.5-pro".into(), "gemini-2.5-flash".into()]
+            )
         );
         assert_eq!(
             parse_models_response("gemini", gemini, Some("models/gemini-2.5-flash")),
-            (Some(2), Some(true))
+            (
+                Some(2),
+                Some(true),
+                vec!["gemini-2.5-pro".into(), "gemini-2.5-flash".into()]
+            )
         );
 
         let openrouter = r#"{"data":[{"id":"anthropic/claude-sonnet-4-5"}]}"#;
@@ -1159,16 +1360,150 @@ mod tests {
                 openrouter,
                 Some("openrouter/anthropic/claude-sonnet-4-5")
             ),
-            (Some(1), Some(true))
+            (
+                Some(1),
+                Some(true),
+                vec!["anthropic/claude-sonnet-4-5".into()]
+            )
         );
 
         assert_eq!(
             parse_models_response("codex", "{}", Some("x")),
-            (None, None)
+            (None, None, Vec::new())
         );
         assert_eq!(
             parse_models_response("codex", "not json", Some("x")),
-            (None, None)
+            (None, None, Vec::new())
+        );
+    }
+
+    #[test]
+    fn parse_models_response_trims_deduplicates_and_caps_at_1000() {
+        let dup_body =
+            r#"{"data":[{"id":" b "},{"id":""},{"id":"   "},{"id":"a"},{"id":"b"},{"id":"c"}]}"#;
+        let (count, found, models) = parse_models_response("codex", dup_body, Some("b"));
+        assert_eq!(count, Some(6));
+        assert_eq!(found, Some(true));
+        assert_eq!(models, vec!["b", "a", "c"]);
+
+        let mut items = Vec::with_capacity(1205);
+        for i in 0..1205 {
+            items.push(serde_json::json!({ "id": format!("model-{i:04}") }));
+        }
+        let big_body = serde_json::json!({ "data": items }).to_string();
+        let (count_big, found_tail, capped) =
+            parse_models_response("codex", &big_body, Some("model-1204"));
+        assert_eq!(count_big, Some(1205));
+        assert_eq!(found_tail, Some(true));
+        assert_eq!(capped.len(), 1000);
+        assert_eq!(capped.first().map(String::as_str), Some("model-0000"));
+        assert_eq!(capped.last().map(String::as_str), Some("model-0999"));
+    }
+
+    #[test]
+    fn test_connection_rejects_invalid_profile_proxy_without_leaking_credentials() {
+        let tmp = TempDir::new("net-invalid-proxy");
+        let resolver = PathResolver::with_home(tmp.path().to_path_buf());
+        create_profile_with(&resolver, "codex", "proxied", false, false).unwrap();
+
+        let mut env = std::collections::BTreeMap::new();
+        env.insert(
+            "HTTPS_PROXY".into(),
+            "socks5://alice:top-secret-pw@proxy.internal:1080".into(),
+        );
+        crate::profiles::set_profile_meta_with(&resolver, "codex", "proxied", "", env).unwrap();
+
+        let res = test_connection_with(
+            &resolver,
+            "codex",
+            Some("https://api.openai.com/v1"),
+            Some("sk-real-key"),
+            None,
+            Some("proxied"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(!res.ok);
+        assert_eq!(res.message, "Invalid proxy URL");
+        assert!(res.models.is_empty());
+        assert!(!res.message.contains("top-secret-pw"));
+        assert!(!res.message.contains("proxy.internal"));
+
+        // Draft proxy_env override takes precedence over saved profile proxy
+        let mut draft_bad = std::collections::BTreeMap::new();
+        draft_bad.insert("Https_Proxy".into(), "ftp://secret:pw@bad.proxy:21".into());
+        let res_draft = test_connection_with(
+            &resolver,
+            "codex",
+            Some("https://api.openai.com/v1"),
+            Some("sk-real-key"),
+            None,
+            None,
+            None,
+            Some(&draft_bad),
+        )
+        .unwrap();
+        assert!(!res_draft.ok);
+        assert_eq!(res_draft.message, "Invalid proxy URL");
+        assert!(!res_draft.message.contains("secret"));
+
+        // Valid NO_PROXY + valid HTTP_PROXY accepted by builder
+        let mut valid_env = std::collections::BTreeMap::new();
+        valid_env.insert(
+            "HTTP_PROXY".into(),
+            "http://user:pass@127.0.0.1:18080".into(),
+        );
+        valid_env.insert("NO_PROXY".into(), "localhost,127.0.0.1".into());
+        let builder = reqwest::blocking::Client::builder();
+        let (built, applied) = apply_profile_proxies(builder, &resolver, &valid_env).unwrap();
+        assert!(applied);
+        assert!(built.build().is_ok());
+
+        // NO_PROXY-only and explicit empty override activate custom proxy handling (applied=true)
+        let mut no_proxy_only = std::collections::BTreeMap::new();
+        no_proxy_only.insert("No_Proxy".into(), "127.0.0.1".into());
+        let (_, np_applied) = apply_profile_proxies(
+            reqwest::blocking::Client::builder(),
+            &resolver,
+            &no_proxy_only,
+        )
+        .unwrap();
+        assert!(np_applied);
+
+        // Absent proxy keys do NOT replace default system proxy (applied=false)
+        let mut unrelated = std::collections::BTreeMap::new();
+        unrelated.insert("FOO".into(), "bar".into());
+        let (_, un_applied) =
+            apply_profile_proxies(reqwest::blocking::Client::builder(), &resolver, &unrelated)
+                .unwrap();
+        assert!(!un_applied);
+
+        // Explicit empty HTTP_PROXY disables an otherwise invalid/configured host HTTP_PROXY
+        let resolver_with_host = resolver
+            .clone()
+            .with_env("HTTP_PROXY", "socks5://host-bad:1080");
+        let mut clear_http = std::collections::BTreeMap::new();
+        clear_http.insert("http_proxy".into(), String::new());
+        let (cleared_builder, cleared_applied) = apply_profile_proxies(
+            reqwest::blocking::Client::builder(),
+            &resolver_with_host,
+            &clear_http,
+        )
+        .unwrap();
+        assert!(cleared_applied);
+        assert!(cleared_builder.build().is_ok());
+
+        // Malformed port rejected without echo
+        let mut bad_port = std::collections::BTreeMap::new();
+        bad_port.insert(
+            "HTTP_PROXY".into(),
+            "http://user:secret@proxy.example:notaport".into(),
+        );
+        assert_eq!(
+            apply_profile_proxies(reqwest::blocking::Client::builder(), &resolver, &bad_port)
+                .unwrap_err(),
+            "Invalid proxy URL"
         );
     }
 
@@ -1270,9 +1605,17 @@ mod tests {
         );
 
         // Missing key returns ok: false without issuing a network call
-        let missing =
-            test_connection_with(&resolver, "codex", None, Some("sk-p..."), None, None, None)
-                .unwrap();
+        let missing = test_connection_with(
+            &resolver,
+            "codex",
+            None,
+            Some("sk-p..."),
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         assert!(!missing.ok);
         assert_eq!(missing.message, "API key is missing");
         assert_eq!(missing.endpoint, "https://api.openai.com/v1/models");
@@ -1283,6 +1626,7 @@ mod tests {
             "codex",
             Some("ftp://user:pass@evil.example/v1?secret=1"),
             Some("sk-real"),
+            None,
             None,
             None,
             None,
@@ -1297,6 +1641,7 @@ mod tests {
             "codex",
             Some("https://alice:topsecret@api.example.com/v1?k=1"),
             Some("sk-real"),
+            None,
             None,
             None,
             None,
@@ -1339,6 +1684,7 @@ mod tests {
             None,
             Some("emptykey"),
             None,
+            None,
         )
         .unwrap();
         assert!(!saved_base.ok);
@@ -1350,6 +1696,7 @@ mod tests {
             None,
             None,
             Some("emptykey"),
+            None,
             None,
         )
         .unwrap();
@@ -1415,6 +1762,7 @@ mod tests {
             Some("gpt-5.4"),
             Some("work"),
             None,
+            None,
         )
         .unwrap();
         let req = h.join().unwrap().to_ascii_lowercase();
@@ -1422,6 +1770,7 @@ mod tests {
         assert_eq!(r.status_code, Some(200));
         assert_eq!(r.model_count, Some(2));
         assert_eq!(r.model_found, Some(true));
+        assert_eq!(r.models, vec!["gpt-5.4", "gpt-4o"]);
         assert!(req.starts_with("get /v1/models http/"));
         assert!(req.contains("authorization: bearer sk-saved-loopback-99"));
 
@@ -1433,6 +1782,7 @@ mod tests {
             Some(&format!("{base}/v1?old=1")),
             Some("AIzaSecretHeader"),
             Some("gemini-2.5-pro"),
+            None,
             None,
             None,
         )
@@ -1455,6 +1805,7 @@ mod tests {
             "claude",
             Some(&format!("{base}/v1/messages")),
             Some("sk-ant-bad"),
+            None,
             None,
             None,
             None,
@@ -1487,6 +1838,7 @@ mod tests {
             Some("claude-sonnet-4-6"),
             Some("relay"),
             None,
+            None,
         )
         .unwrap();
         let req = h.join().unwrap().to_ascii_lowercase();
@@ -1505,6 +1857,7 @@ mod tests {
             None,
             None,
             Some("bearer"),
+            None,
         )
         .unwrap();
         let req = h.join().unwrap().to_ascii_lowercase();
@@ -1523,6 +1876,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         )
         .unwrap();
         let _ = h.join().unwrap();
@@ -1537,6 +1891,7 @@ mod tests {
             "codex",
             Some(&base),
             Some("sk-qwen"),
+            None,
             None,
             None,
             None,
@@ -1570,6 +1925,7 @@ mod tests {
             "gemini",
             Some(&format!("http://{redirect_addr}")),
             Some("AIzaNeverLeakCrossOrigin"),
+            None,
             None,
             None,
             None,
@@ -1613,6 +1969,7 @@ mod tests {
             Some(&format!("http://{same_addr}/v1")),
             Some("sk-same-origin"),
             Some("gpt-5.4"),
+            None,
             None,
             None,
         )

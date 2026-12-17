@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type {
+  ConfirmOptions,
   ConnectionTestResult,
   EngineInfo,
   FileValidation,
@@ -8,6 +9,7 @@ import type {
   ProfileSummary,
   SessionPolicy,
   TerminalInfo,
+  ToastMessage,
 } from "../../types/api";
 import { useI18n } from "../../i18n";
 import { api } from "../../lib/api";
@@ -23,7 +25,11 @@ import {
   safeParseJsonObject,
 } from "../../lib/parsers";
 import { formatShortcut } from "../../lib/platform";
-import { formatProfileNameError, validateProfileName } from "../../lib/validation";
+import {
+  formatProfileNameError,
+  validateProfileName,
+  type EnvErrorField,
+} from "../../lib/validation";
 import {
   AlertIcon,
   CheckIcon,
@@ -41,6 +47,7 @@ import {
   TerminalIcon,
   TrashIcon,
 } from "../ui/Icons";
+import type { EnvDraftRow } from "./forms/ProfileMetaSection";
 import { RawFilesEditor } from "./RawFilesEditor";
 import { VisualConfigForm } from "./VisualConfigForm";
 
@@ -55,6 +62,7 @@ interface ProfileInspectorDrawerProps {
   onModeChange: (mode: InspectorMode) => void;
   rawFile: "config" | "auth";
   onRawFileChange: (file: "config" | "auth") => void;
+  assetsReloadNonce: number;
   configDraft: string;
   configMasked: string;
   configDirty: boolean;
@@ -65,6 +73,18 @@ interface ProfileInspectorDrawerProps {
   authDirty: boolean;
   authValidation: FileValidation | null;
   onAuthDraftChange: (next: string) => void;
+  noteDraft: string;
+  onNoteDraftChange: (next: string) => void;
+  envRowsDraft: EnvDraftRow[];
+  onAddEnvRow: () => void;
+  onUpdateEnvRow: (id: string, patch: { key?: string; value?: string }) => void;
+  onRemoveEnvRow: (id: string) => void;
+  normalizedExtraEnv: Record<string, string>;
+  metaDirty: boolean;
+  metaError: string | null;
+  metaInvalidRowIndex: number | null;
+  metaInvalidField: EnvErrorField | null;
+  metaNoteInvalid: boolean;
   maskSecrets: boolean;
   onToggleMaskSecrets: () => void;
   workDir: string;
@@ -89,9 +109,11 @@ interface ProfileInspectorDrawerProps {
   sessionPolicyBusy: boolean;
   launchBusy: boolean;
   busy: boolean;
+  batchTestResult?: ConnectionTestResult | null;
   launchNotice: { kind: "warn" | "error"; text: string } | null;
   onDismissLaunchNotice: () => void;
   onCommitRename: (oldName: string, newName: string) => Promise<void>;
+  onGuardDiscard: (proceed: () => void) => void;
   onOpenFolder: () => void;
   onDuplicate: () => void;
   onDelete: () => void;
@@ -103,6 +125,8 @@ interface ProfileInspectorDrawerProps {
   onCopyEnvCommand: () => void;
   onChangeSessionPolicy: (policy: SessionPolicy) => void;
   onCopyText: (value: string) => void;
+  onFlash: (kind: ToastMessage["kind"], text: string, ms?: number) => void;
+  requestConfirm: (options: ConfirmOptions, onConfirm: () => Promise<void>) => void;
   onRequestClose: () => void;
 }
 
@@ -195,7 +219,7 @@ export function buildConnectionTestParams({
     baseUrl: resolvedBaseUrl,
     apiKey: useSavedKey ? null : trimmedKey,
     model: trimmedModel || null,
-    profileName: useSavedKey ? profileName : null,
+    profileName: useSavedKey || Boolean(trimmedKey) ? profileName : null,
     authHeader: useSavedKey ? null : claudeAuthHeader,
   };
 }
@@ -211,6 +235,7 @@ export function ProfileInspectorDrawer({
   onModeChange,
   rawFile,
   onRawFileChange,
+  assetsReloadNonce,
   configDraft,
   configMasked,
   configDirty,
@@ -221,6 +246,18 @@ export function ProfileInspectorDrawer({
   authDirty,
   authValidation,
   onAuthDraftChange,
+  noteDraft,
+  onNoteDraftChange,
+  envRowsDraft,
+  onAddEnvRow,
+  onUpdateEnvRow,
+  onRemoveEnvRow,
+  normalizedExtraEnv,
+  metaDirty,
+  metaError,
+  metaInvalidRowIndex,
+  metaInvalidField,
+  metaNoteInvalid,
   maskSecrets,
   onToggleMaskSecrets,
   workDir,
@@ -245,9 +282,11 @@ export function ProfileInspectorDrawer({
   sessionPolicyBusy,
   launchBusy,
   busy,
+  batchTestResult = null,
   launchNotice,
   onDismissLaunchNotice,
   onCommitRename,
+  onGuardDiscard,
   onOpenFolder,
   onDuplicate,
   onDelete,
@@ -259,6 +298,8 @@ export function ProfileInspectorDrawer({
   onCopyEnvCommand,
   onChangeSessionPolicy,
   onCopyText,
+  onFlash,
+  requestConfirm,
   onRequestClose,
 }: ProfileInspectorDrawerProps) {
   const { dict, fmt } = useI18n();
@@ -270,12 +311,15 @@ export function ProfileInspectorDrawer({
   const [connectionTestResult, setConnectionTestResult] = useState<ConnectionTestResult | null>(
     null
   );
+  const [availableModels, setAvailableModels] = useState<string[]>([]);
 
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const renameSubmittingRef = useRef(false);
   const lastHandledRenameSignalRef = useRef(0);
   const launchMenuRef = useRef<HTMLDivElement | null>(null);
   const testSeqRef = useRef(0);
+  const batchModelsRef = useRef<string[] | undefined>(undefined);
+  batchModelsRef.current = batchTestResult?.models;
 
   useEffect(() => {
     setRenameSubmitError(null);
@@ -297,10 +341,20 @@ export function ProfileInspectorDrawer({
     testSeqRef.current += 1;
     setTestingConnection(false);
     setConnectionTestResult(null);
+    setAvailableModels(
+      open && batchModelsRef.current && batchModelsRef.current.length > 0
+        ? batchModelsRef.current
+        : []
+    );
     return () => {
       testSeqRef.current += 1;
     };
   }, [open, profile?.name, engine?.key]);
+
+  useEffect(() => {
+    if (!open || !batchTestResult?.models?.length) return;
+    setAvailableModels((prev) => (prev.length === 0 ? batchTestResult.models! : prev));
+  }, [open, batchTestResult?.models]);
 
   useEffect(() => {
     if (renaming) {
@@ -332,10 +386,11 @@ export function ProfileInspectorDrawer({
 
   if (!open || !engine || !profile) return null;
 
-  const hasDirty = configDirty || authDirty || workDirDirty || cliArgsDirty;
+  const hasDirty = configDirty || authDirty || metaDirty || workDirDirty || cliArgsDirty;
   const hasValidationErr =
     Boolean(configValidation && !configValidation.valid) ||
     Boolean(authValidation && !authValidation.valid) ||
+    Boolean(metaError) ||
     !workDirValid;
 
   const liveRenameCode = renaming
@@ -350,9 +405,16 @@ export function ProfileInspectorDrawer({
       : null;
 
   const startRename = () => {
-    setRenaming(true);
-    setRenameValue(profile.name);
-    setRenameSubmitError(null);
+    const begin = () => {
+      setRenaming(true);
+      setRenameValue(profile.name);
+      setRenameSubmitError(null);
+    };
+    if (hasDirty) {
+      onGuardDiscard(begin);
+    } else {
+      begin();
+    }
   };
 
   const cancelRename = () => {
@@ -392,17 +454,23 @@ export function ProfileInspectorDrawer({
     setTestingConnection(true);
     setConnectionTestResult(null);
     try {
-      const payload = buildConnectionTestParams({
-        engineKey: engine.key,
-        profileName: profile.name,
-        configDraft,
-        authDraft,
-        configDirty,
-        authDirty,
-      });
+      const payload = {
+        ...buildConnectionTestParams({
+          engineKey: engine.key,
+          profileName: profile.name,
+          configDraft,
+          authDraft,
+          configDirty,
+          authDirty,
+        }),
+        proxyEnv: !filesLoading && !metaError ? normalizedExtraEnv : undefined,
+      };
       const res = await api.testConnection(payload);
       if (seq === testSeqRef.current) {
         setConnectionTestResult(res);
+        if (res.models && res.models.length > 0) {
+          setAvailableModels(res.models);
+        }
       }
     } catch (err) {
       if (seq === testSeqRef.current) {
@@ -599,10 +667,23 @@ export function ProfileInspectorDrawer({
               profile={profile}
               platform={platform}
               sharedHome={sharedHome}
+              assetsReloadNonce={assetsReloadNonce}
               configDraft={configDraft}
+              configDirty={configDirty}
               authDraft={authDraft}
               onConfigDraftChange={onConfigDraftChange}
               onAuthDraftChange={onAuthDraftChange}
+              onReloadConfig={() => onReloadSingleFile("config")}
+              noteDraft={noteDraft}
+              onNoteDraftChange={onNoteDraftChange}
+              envRowsDraft={envRowsDraft}
+              onAddEnvRow={onAddEnvRow}
+              onUpdateEnvRow={onUpdateEnvRow}
+              onRemoveEnvRow={onRemoveEnvRow}
+              metaError={metaError}
+              metaInvalidRowIndex={metaInvalidRowIndex}
+              metaInvalidField={metaInvalidField}
+              metaNoteInvalid={metaNoteInvalid}
               workDir={workDir}
               workDirValid={workDirValid}
               sharedLaunchpadDir={sharedLaunchpadDir}
@@ -626,6 +707,8 @@ export function ProfileInspectorDrawer({
                 onModeChange("raw");
               }}
               onCopyText={onCopyText}
+              onFlash={onFlash}
+              requestConfirm={requestConfirm}
               launchBusy={launchBusy}
               launchNotice={launchNotice}
               onDismissLaunchNotice={onDismissLaunchNotice}
@@ -634,6 +717,9 @@ export function ProfileInspectorDrawer({
               connectionTestResult={connectionTestResult}
               onTestConnection={() => void handleTestConnection()}
               onDismissConnectionTest={() => setConnectionTestResult(null)}
+              availableModels={availableModels}
+              fetchingModels={testingConnection}
+              onFetchModels={() => void handleTestConnection()}
             />
           ) : (
             <RawFilesEditor

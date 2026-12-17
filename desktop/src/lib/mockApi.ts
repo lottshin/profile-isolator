@@ -7,6 +7,7 @@ import type {
   BackupInspectResult,
   BackupMode,
   CacheReport,
+  CliInstallInfo,
   CliStatus,
   ConnectionTestResult,
   EngineInfo,
@@ -16,13 +17,19 @@ import type {
   IsolationFinding,
   IsolatorSettings,
   LaunchResult,
+  McpServerEntry,
+  McpSourceInfo,
+  McpSyncResult,
   PlatformInfo,
   PlatformOs,
+  ProfileAssetsStatus,
   ProfileCacheInfo,
+  ProfileMeta,
   ProfileSummary,
   SessionMode,
   SessionPolicy,
   TerminalInfo,
+  TestConnectionParams,
   UpdateInfo,
 } from "../types/api";
 import {
@@ -42,6 +49,17 @@ import {
 } from "./configParser";
 import { extractHost, validateProfileName } from "./format";
 import { joinOsPath } from "./platform";
+import {
+  CONTROL_CHAR_RE,
+  isSensitiveEnvKey,
+  MAX_ENV_KEY_LEN,
+  MAX_ENV_VAL_LEN,
+  MAX_EXTRA_ENV_ENTRIES,
+  MAX_NOTE_LENGTH,
+  URL_CREDENTIALS_RE,
+  validateEnvKey,
+  validateProfileNote,
+} from "./validation";
 
 interface MockProfileRecord {
   name: string;
@@ -52,6 +70,10 @@ interface MockProfileRecord {
   projectViewCwd: string | null;
   sandboxBytes: number;
   tmpBytes: number;
+  note?: string;
+  extraEnv?: Record<string, string>;
+  instructionMode?: "shared" | "isolated" | "missing";
+  mcpServers?: McpServerEntry[];
 }
 
 const OS_PRESETS: Record<PlatformOs, PlatformInfo> = {
@@ -224,6 +246,100 @@ interface MockBackupProfileSnapshot {
   config: string;
   auth: string;
   sessionMode: SessionMode;
+  note?: string;
+  extraEnv?: Record<string, string>;
+}
+
+function setOwnEnv(target: Record<string, string>, key: string, value: string): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+function cloneEnvRecord(src?: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!src) return out;
+  for (const [k, v] of Object.entries(src)) {
+    setOwnEnv(out, k, v);
+  }
+  return out;
+}
+
+function maskMockEnvSecretValue(val: string): string {
+  const trimmed = val.trim();
+  if (!trimmed) return "";
+  if (
+    trimmed === MASK_PLACEHOLDER ||
+    (trimmed.endsWith("...") && Array.from(trimmed).length === 7)
+  ) {
+    return trimmed;
+  }
+  const chars = Array.from(trimmed);
+  if (chars.length <= 4) return MASK_PLACEHOLDER;
+  return `${chars.slice(0, 4).join("")}...`;
+}
+
+function redactMockUrlCredentials(val: string): string {
+  return val.replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s?#]+@/gi, "$1***:***@");
+}
+
+function isMockRedactedEnvValue(key: string, val: string): boolean {
+  const trimmed = val.trim();
+  if (trimmed.includes("://***:***@")) return true;
+  if (!isSensitiveEnvKey(key)) return false;
+  return (
+    trimmed === MASK_PLACEHOLDER ||
+    (trimmed.endsWith("...") && Array.from(trimmed).length === 7)
+  );
+}
+
+function validateAndNormalizeMockMeta(
+  note: string,
+  extraEnv: Record<string, string> | undefined,
+  options?: { isRedactedBackup?: boolean }
+): ProfileMeta {
+  const noteErr = validateProfileNote(note);
+  if (noteErr === "note_control_chars") {
+    throw new Error("Profile note cannot contain control characters.");
+  }
+  if (noteErr === "note_too_long") {
+    throw new Error(`Note cannot exceed ${MAX_NOTE_LENGTH} characters.`);
+  }
+  const entries = Object.entries(extraEnv ?? {});
+  if (entries.length > MAX_EXTRA_ENV_ENTRIES) {
+    throw new Error(`Too many environment variables (maximum ${MAX_EXTRA_ENV_ENTRIES}).`);
+  }
+  const normalized: Record<string, string> = {};
+  const seen = new Set<string>();
+  for (const [rawKey, value] of entries) {
+    const key = rawKey.trim();
+    const err = validateEnvKey(rawKey);
+    if (err === "empty") throw new Error("Environment variable name cannot be empty.");
+    if (err === "too_long") {
+      throw new Error(`Environment variable name "${key}" cannot exceed ${MAX_ENV_KEY_LEN} characters.`);
+    }
+    if (err === "invalid") throw new Error(`Invalid environment variable name "${key}".`);
+    if (err === "reserved") throw new Error(`"${key}" is reserved for profile isolation.`);
+    const upper = key.toUpperCase();
+    if (options?.isRedactedBackup && upper === "NODE_OPTIONS") {
+      throw new Error(
+        "NODE_OPTIONS is blocked in redacted backups for security; configure it manually or use NODE_EXTRA_CA_CERTS."
+      );
+    }
+    if (seen.has(upper)) throw new Error(`Duplicate environment variable "${key}".`);
+    if (CONTROL_CHAR_RE.test(value)) {
+      throw new Error(`Value for "${key}" cannot contain control characters.`);
+    }
+    if (Array.from(value).length > MAX_ENV_VAL_LEN) {
+      throw new Error(`Value for "${key}" cannot exceed ${MAX_ENV_VAL_LEN} characters.`);
+    }
+    seen.add(upper);
+    setOwnEnv(normalized, key, value);
+  }
+  return { note: note.trim(), extraEnv: normalized };
 }
 
 interface MockBackupArchive {
@@ -238,25 +354,86 @@ interface MockBackupArchive {
 const mockBackups = new Map<string, MockBackupArchive>();
 let lastMockBackupPath: string | null = null;
 
-const MOCK_KNOWN_MODELS = new Set([
+const MOCK_KNOWN_MODEL_LIST = [
   "gpt-5.4",
   "gpt-5.4-mini",
-  "openai/gpt-5.4-mini",
+  "gpt-5.4-nano",
+  "gpt-4.1",
+  "gpt-4.1-mini",
   "o3",
+  "o4-mini",
+  "codex-mini-latest",
+  "openai/gpt-5.4-mini",
   "deepseek-reasoner",
   "deepseek-chat",
   "claude-sonnet-4-5",
   "claude-opus-4-1",
   "claude-haiku-3-5",
+  "claude-sonnet-4-20250514",
   "anthropic/claude-sonnet-4-5",
   "anthropic/claude-sonnet-4.5",
   "anthropic/claude-opus-4.1",
   "openrouter/anthropic/claude-sonnet-4.5",
   "gemini-2.5-pro",
   "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
   "qwen3-coder-plus",
   "qwen3-coder-flash",
-]);
+] as const;
+
+const MOCK_KNOWN_MODELS = new Set<string>(MOCK_KNOWN_MODEL_LIST);
+
+function getMockModelsForEngine(
+  engine: string,
+  baseUrl?: string,
+  profileName?: string
+): string[] {
+  if (engine === "opencode") {
+    const hint = `${baseUrl ?? ""} ${profileName ?? ""}`.toLowerCase();
+    if (hint.includes("openrouter")) {
+      return [
+        "anthropic/claude-sonnet-4.5",
+        "anthropic/claude-opus-4.1",
+        "openai/gpt-5.4",
+        "openai/gpt-5.4-mini",
+        "google/gemini-2.5-pro",
+        "deepseek/deepseek-reasoner",
+      ];
+    }
+    if (hint.includes("anthropic") || hint.includes("zen")) {
+      return [
+        "claude-sonnet-4-5",
+        "claude-opus-4-1",
+        "claude-haiku-3-5",
+        "claude-sonnet-4-20250514",
+      ];
+    }
+    if (hint.includes("googleapis") || hint.includes("gemini")) {
+      return ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"];
+    }
+    return [
+      "gpt-5.4",
+      "gpt-5.4-mini",
+      "gpt-5.4-nano",
+      "gpt-4.1",
+      "gpt-4.1-mini",
+      "o3",
+      "o4-mini",
+      "deepseek-reasoner",
+      "deepseek-chat",
+    ];
+  }
+  const rank = (m: string): number => {
+    const lower = m.toLowerCase();
+    if (engine === "claude") return lower.includes("claude") ? 0 : 1;
+    if (engine === "gemini") return lower.includes("gemini") ? 0 : 1;
+    if (engine === "qwen") return lower.includes("qwen") ? 0 : 1;
+    return lower.startsWith("gpt") || lower.startsWith("o3") || lower.startsWith("o4") || lower.startsWith("codex")
+      ? 0
+      : 1;
+  };
+  return [...MOCK_KNOWN_MODEL_LIST].sort((a, b) => rank(a) - rank(b));
+}
 
 function isMaskedKeyValue(value: string): boolean {
   const trimmed = value.trim();
@@ -363,6 +540,26 @@ const store: Record<string, MockProfileRecord[]> = {
       projectViewCwd: defaultProjectCwd(currentOs),
       sandboxBytes: 318 * 1024 * 1024,
       tmpBytes: 14 * 1024 * 1024,
+      note: "Work primary · high reasoning",
+      extraEnv: {
+        HTTPS_PROXY: "http://127.0.0.1:7890",
+        NO_PROXY: "localhost,127.0.0.1",
+      },
+      instructionMode: "isolated",
+      mcpServers: [
+        {
+          name: "github",
+          transport: "http",
+          detail: "https://api.githubcopilot.com/mcp",
+          enabled: true,
+        },
+        {
+          name: "filesystem",
+          transport: "stdio",
+          detail: "npx -y @modelcontextprotocol/server-filesystem",
+          enabled: true,
+        },
+      ],
       config: [
         'cli_auth_credentials_store = "file"',
         'model_provider = "openai"',
@@ -391,6 +588,16 @@ const store: Record<string, MockProfileRecord[]> = {
       projectViewCwd: null,
       sandboxBytes: 142 * 1024 * 1024,
       tmpBytes: 6 * 1024 * 1024,
+      note: "Quick drafts & low latency",
+      instructionMode: "shared",
+      mcpServers: [
+        {
+          name: "filesystem",
+          transport: "stdio",
+          detail: "npx -y @modelcontextprotocol/server-filesystem",
+          enabled: true,
+        },
+      ],
       config: [
         'cli_auth_credentials_store = "file"',
         'model_provider = "openrouter"',
@@ -419,6 +626,8 @@ const store: Record<string, MockProfileRecord[]> = {
       projectViewCwd: null,
       sandboxBytes: 86 * 1024 * 1024,
       tmpBytes: 4 * 1024 * 1024,
+      instructionMode: "missing",
+      mcpServers: [],
       config: [
         'cli_auth_credentials_store = "file"',
         'model_provider = "deepseek"',
@@ -449,6 +658,19 @@ const store: Record<string, MockProfileRecord[]> = {
       projectViewCwd: null,
       sandboxBytes: 0,
       tmpBytes: 28 * 1024 * 1024,
+      note: "Daily driver · Sonnet 4.5",
+      extraEnv: {
+        HTTP_PROXY: "http://127.0.0.1:7890",
+      },
+      instructionMode: "shared",
+      mcpServers: [
+        {
+          name: "github",
+          transport: "http",
+          detail: "https://api.githubcopilot.com/mcp",
+          enabled: true,
+        },
+      ],
       config:
         JSON.stringify(
           {
@@ -784,6 +1006,116 @@ function toSummary(engineKey: string, rec: MockProfileRecord): ProfileSummary {
     sessionsShareTarget: shared ? sharedHome : "",
     sessionMode: rec.sessionMode,
     projectViewCwd: rec.sessionMode === "project-view" ? rec.projectViewCwd : null,
+    note: rec.note ?? "",
+    extraEnvCount: Object.keys(rec.extraEnv ?? {}).length,
+  };
+}
+
+interface MockEngineAssetSpec {
+  instructionFile: string;
+  mcpConfigFile: string;
+  mcpSectionKey: string;
+  supportsMcpToggle: boolean;
+}
+
+const MOCK_ENGINE_ASSETS: Record<string, MockEngineAssetSpec> = {
+  codex: {
+    instructionFile: "AGENTS.md",
+    mcpConfigFile: "config.toml",
+    mcpSectionKey: "mcp_servers",
+    supportsMcpToggle: true,
+  },
+  claude: {
+    instructionFile: "CLAUDE.md",
+    mcpConfigFile: ".claude.json",
+    mcpSectionKey: "mcpServers",
+    supportsMcpToggle: false,
+  },
+  gemini: {
+    instructionFile: ".gemini/GEMINI.md",
+    mcpConfigFile: ".gemini/settings.json",
+    mcpSectionKey: "mcpServers",
+    supportsMcpToggle: false,
+  },
+  opencode: {
+    instructionFile: "AGENTS.md",
+    mcpConfigFile: "opencode.json",
+    mcpSectionKey: "mcp",
+    supportsMcpToggle: true,
+  },
+  qwen: {
+    instructionFile: "QWEN.md",
+    mcpConfigFile: "settings.json",
+    mcpSectionKey: "mcpServers",
+    supportsMcpToggle: false,
+  },
+};
+
+const MOCK_DEFAULT_MCP_SERVERS: McpServerEntry[] = [
+  {
+    name: "github",
+    transport: "http",
+    detail: "https://api.githubcopilot.com/mcp",
+    enabled: true,
+  },
+  {
+    name: "filesystem",
+    transport: "stdio",
+    detail: "npx -y @modelcontextprotocol/server-filesystem",
+    enabled: true,
+  },
+  {
+    name: "context7",
+    transport: "stdio",
+    detail: "npx -y @upstash/context7-mcp",
+    enabled: true,
+  },
+];
+
+function buildMockAssetsStatus(engineKey: string, rec: MockProfileRecord): ProfileAssetsStatus {
+  const info = getEngineInfo(engineKey);
+  const spec = MOCK_ENGINE_ASSETS[engineKey] ?? MOCK_ENGINE_ASSETS.codex;
+  const p = getPlatform();
+  const root = computeRoot(engineKey);
+  const sharedHome = computeSharedHome(engineKey);
+  const profileDir = joinOsPath(root, rec.name, p.pathSep);
+  const mode = rec.instructionMode ?? "missing";
+  const servers = (rec.mcpServers ?? []).map((s) => ({ ...s }));
+  const mcpSources: McpSourceInfo[] = [
+    {
+      kind: "default",
+      profile: null,
+      label: `~/${info.defaultHomeName}`,
+      servers: MOCK_DEFAULT_MCP_SERVERS.map((s) => ({ ...s })),
+    },
+  ];
+  for (const other of store[engineKey] ?? []) {
+    if (other.name === rec.name) continue;
+    mcpSources.push({
+      kind: "profile",
+      profile: other.name,
+      label: other.name,
+      servers: (other.mcpServers ?? []).map((s) => ({ ...s })),
+    });
+  }
+  return {
+    engine: engineKey,
+    profile: rec.name,
+    instruction: {
+      fileName: spec.instructionFile,
+      profilePath: joinOsPath(profileDir, spec.instructionFile, p.pathSep),
+      defaultPath: joinOsPath(sharedHome, spec.instructionFile, p.pathSep),
+      mode,
+      linkKind: mode === "shared" ? "symlink" : null,
+      profileExists: mode !== "missing",
+      defaultExists: true,
+    },
+    mcpConfigFile: spec.mcpConfigFile,
+    mcpSectionKey: spec.mcpSectionKey,
+    supportsMcpToggle: spec.supportsMcpToggle,
+    mcpServers: servers,
+    mcpParseError: null,
+    mcpSources,
   };
 }
 
@@ -1149,12 +1481,28 @@ export const mockBackend = {
       candidate = `${sourceName}-copy-${suffix}`;
       suffix += 1;
     }
+    const copiedInstructionMode =
+      engine === "codex" || engine === "claude"
+        ? undefined
+        : src.instructionMode === "isolated"
+          ? "isolated"
+          : undefined;
+    const copiedMcpServers =
+      engine === "claude"
+        ? undefined
+        : src.mcpServers
+          ? src.mcpServers.map((s) => ({ ...s }))
+          : undefined;
     const clone: MockProfileRecord = {
       ...src,
       name: candidate,
       isActive: false,
       sandboxBytes: Math.round(src.sandboxBytes * 0.25),
       tmpBytes: 0,
+      note: src.note,
+      extraEnv: src.extraEnv ? cloneEnvRecord(src.extraEnv) : undefined,
+      instructionMode: copiedInstructionMode,
+      mcpServers: copiedMcpServers,
     };
     list.splice(idx + 1, 0, clone);
     return candidate;
@@ -1579,14 +1927,7 @@ export const mockBackend = {
     return { ...globalSettings };
   },
 
-  async testConnection(params: {
-    engine: string;
-    baseUrl?: string | null;
-    apiKey?: string | null;
-    model?: string | null;
-    profileName?: string | null;
-    authHeader?: "bearer" | "x-api-key" | null;
-  }): Promise<ConnectionTestResult> {
+  async testConnection(params: TestConnectionParams): Promise<ConnectionTestResult> {
     getEngineInfo(params.engine);
     const saved = params.profileName
       ? (store[params.engine] ?? []).find((r) => r.name === params.profileName) ?? null
@@ -1627,6 +1968,31 @@ export const mockBackend = {
       };
     }
 
+    const effectiveProxyEnv =
+      params.proxyEnv !== undefined && params.proxyEnv !== null
+        ? params.proxyEnv
+        : saved?.extraEnv;
+    if (effectiveProxyEnv) {
+      for (const [k, v] of Object.entries(effectiveProxyEnv)) {
+        const upper = k.trim().toUpperCase();
+        if (
+          (upper === "HTTP_PROXY" || upper === "HTTPS_PROXY" || upper === "ALL_PROXY") &&
+          v.trim() !== "" &&
+          !/^https?:\/\//i.test(v.trim())
+        ) {
+          return {
+            ok: false,
+            statusCode: null,
+            latencyMs: 0,
+            endpoint,
+            message: "Invalid proxy URL",
+            modelCount: null,
+            modelFound: null,
+          };
+        }
+      }
+    }
+
     if (resolvedKey.toLowerCase().includes("invalid")) {
       return {
         ok: false,
@@ -1645,14 +2011,20 @@ export const mockBackend = {
         MOCK_KNOWN_MODELS.has(trimmedModel.replace(/^models\//, ""))
       : null;
 
+    const models = getMockModelsForEngine(
+      params.engine,
+      resolvedBase,
+      params.profileName ?? undefined
+    );
     return {
       ok: true,
       statusCode: 200,
       latencyMs: 142,
       endpoint,
-      message: "HTTP 200 · 24 models",
-      modelCount: 24,
+      message: `HTTP 200 · ${models.length} models`,
+      modelCount: models.length,
       modelFound,
+      models,
     };
   },
 
@@ -1700,12 +2072,30 @@ export const mockBackend = {
     for (const eng of ENGINES) {
       const list = store[eng.key] ?? [];
       if (list.length === 0) continue;
-      profilesByEngine[eng.key] = list.map((rec) => ({
-        name: rec.name,
-        config: mode === "redacted" ? maskSecretTextLocal(eng.key, rec.config) : rec.config,
-        auth: mode === "redacted" ? maskSecretTextLocal(eng.key, rec.auth) : rec.auth,
-        sessionMode: rec.sessionMode,
-      }));
+      profilesByEngine[eng.key] = list.map((rec) => {
+        const extraEnv: Record<string, string> = {};
+        for (const [k, v] of Object.entries(rec.extraEnv ?? {})) {
+          if (mode === "redacted") {
+            if (isSensitiveEnvKey(k)) {
+              setOwnEnv(extraEnv, k, maskMockEnvSecretValue(v));
+            } else if (URL_CREDENTIALS_RE.test(v)) {
+              setOwnEnv(extraEnv, k, redactMockUrlCredentials(v));
+            } else {
+              setOwnEnv(extraEnv, k, v);
+            }
+          } else {
+            setOwnEnv(extraEnv, k, v);
+          }
+        }
+        return {
+          name: rec.name,
+          config: mode === "redacted" ? maskSecretTextLocal(eng.key, rec.config) : rec.config,
+          auth: mode === "redacted" ? maskSecretTextLocal(eng.key, rec.auth) : rec.auth,
+          sessionMode: rec.sessionMode,
+          note: rec.note ?? "",
+          extraEnv,
+        };
+      });
       engineCounts[eng.key] = list.length;
       profileCount += list.length;
     }
@@ -1791,6 +2181,8 @@ export const mockBackend = {
       }
     }
 
+    const isRedacted = archive.mode === "redacted";
+
     // Validate all entries before mutating store
     for (const [engine, items] of Object.entries(archive.profilesByEngine)) {
       getEngineInfo(engine);
@@ -1804,8 +2196,38 @@ export const mockBackend = {
           throw new Error(`Duplicate profile "${item.name}" for engine "${engine}" inside backup.`);
         }
         seenLower.add(lower);
+        validateAndNormalizeMockMeta(item.note ?? "", item.extraEnv, {
+          isRedactedBackup: isRedacted,
+        });
       }
     }
+
+    const resolveImportedMeta = (
+      item: MockBackupProfileSnapshot,
+      existingEnv?: Record<string, string>
+    ): { note: string; extraEnv: Record<string, string> } => {
+      const validated = validateAndNormalizeMockMeta(item.note ?? "", item.extraEnv, {
+        isRedactedBackup: isRedacted,
+      });
+      if (!isRedacted) return validated;
+      const out: Record<string, string> = {};
+      const existingEntries = existingEnv ? Object.entries(existingEnv) : [];
+      for (const [k, v] of Object.entries(validated.extraEnv)) {
+        if (isMockRedactedEnvValue(k, v)) {
+          if (existingEnv) {
+            const match = Object.hasOwn(existingEnv, k)
+              ? ([k, existingEnv[k]] as const)
+              : existingEntries.find(([ek]) => ek.toLowerCase() === k.toLowerCase());
+            if (match && match[1] && !isMockRedactedEnvValue(match[0], match[1])) {
+              setOwnEnv(out, match[0], match[1]);
+            }
+          }
+        } else {
+          setOwnEnv(out, k, v);
+        }
+      }
+      return { note: validated.note, extraEnv: out };
+    };
 
     let imported = 0;
     let overwritten = 0;
@@ -1821,7 +2243,8 @@ export const mockBackend = {
             skipped += 1;
             continue;
           }
-          if (archive.mode === "redacted") {
+          const resolvedMeta = resolveImportedMeta(item, existing.extraEnv);
+          if (isRedacted) {
             existing.config = mergeRedactedSecretsLocal(
               engine,
               "config",
@@ -1834,24 +2257,25 @@ export const mockBackend = {
             existing.auth = item.auth;
           }
           existing.sessionMode = item.sessionMode;
+          existing.note = resolvedMeta.note;
+          existing.extraEnv = resolvedMeta.extraEnv;
           overwritten += 1;
           engineCounts[engine] = (engineCounts[engine] ?? 0) + 1;
         } else {
+          const resolvedMeta = resolveImportedMeta(item);
           list.push({
             name: item.name,
-            config:
-              archive.mode === "redacted"
-                ? stripMaskedSecretsLocal(engine, "config", item.config)
-                : item.config,
-            auth:
-              archive.mode === "redacted"
-                ? stripMaskedSecretsLocal(engine, "auth", item.auth)
-                : item.auth,
+            config: isRedacted
+              ? stripMaskedSecretsLocal(engine, "config", item.config)
+              : item.config,
+            auth: isRedacted ? stripMaskedSecretsLocal(engine, "auth", item.auth) : item.auth,
             isActive: false,
             sessionMode: item.sessionMode,
             projectViewCwd: null,
             sandboxBytes: 0,
             tmpBytes: 0,
+            note: resolvedMeta.note,
+            extraEnv: resolvedMeta.extraEnv,
           });
           imported += 1;
           engineCounts[engine] = (engineCounts[engine] ?? 0) + 1;
@@ -1864,6 +2288,153 @@ export const mockBackend = {
 
   async refreshTray(): Promise<void> {
     /* Preview no-op */
+  },
+
+  async getProfileMeta(engine: string, name: string): Promise<ProfileMeta> {
+    const rec = findRecord(engine, name);
+    return {
+      note: rec.note ?? "",
+      extraEnv: cloneEnvRecord(rec.extraEnv),
+    };
+  },
+
+  async setProfileMeta(
+    engine: string,
+    name: string,
+    note: string,
+    extraEnv: Record<string, string>
+  ): Promise<ProfileSummary> {
+    const rec = findRecord(engine, name);
+    const validated = validateAndNormalizeMockMeta(note, extraEnv);
+    rec.note = validated.note;
+    rec.extraEnv = validated.extraEnv;
+    return toSummary(engine, rec);
+  },
+
+  async getProfileAssets(engine: string, name: string): Promise<ProfileAssetsStatus> {
+    const rec = findRecord(engine, name);
+    return buildMockAssetsStatus(engine, rec);
+  },
+
+  async setInstructionShared(
+    engine: string,
+    name: string,
+    shared: boolean
+  ): Promise<ProfileAssetsStatus> {
+    const rec = findRecord(engine, name);
+    const currentMode = rec.instructionMode ?? "missing";
+    if (shared) {
+      rec.instructionMode = "shared";
+    } else if (currentMode === "shared") {
+      rec.instructionMode = "isolated";
+    }
+    return buildMockAssetsStatus(engine, rec);
+  },
+
+  async syncMcpServers(
+    engine: string,
+    name: string,
+    sourceKind: "default" | "profile",
+    sourceProfile?: string | null,
+    serverNames?: string[] | null
+  ): Promise<McpSyncResult> {
+    const rec = findRecord(engine, name);
+    let sourceServers: McpServerEntry[];
+    if (sourceKind === "default") {
+      sourceServers = MOCK_DEFAULT_MCP_SERVERS;
+    } else {
+      if (!sourceProfile) throw new Error("Source profile is required.");
+      if (sourceProfile.trim().toLowerCase() === name.trim().toLowerCase()) {
+        throw new Error("Cannot sync MCP servers from a profile into itself.");
+      }
+      sourceServers = findRecord(engine, sourceProfile).mcpServers ?? [];
+    }
+    const filterSet =
+      serverNames !== null && serverNames !== undefined ? new Set(serverNames) : null;
+    const toSync = filterSet
+      ? sourceServers.filter((s) => filterSet.has(s.name))
+      : sourceServers;
+
+    const current = (rec.mcpServers ?? []).map((s) => ({ ...s }));
+    const byName = new Map(current.map((s, idx) => [s.name, idx]));
+    let added = 0;
+    let updated = 0;
+    for (const srv of toSync) {
+      const existingIdx = byName.get(srv.name);
+      if (existingIdx !== undefined) {
+        current[existingIdx] = { ...srv };
+        updated += 1;
+      } else {
+        byName.set(srv.name, current.length);
+        current.push({ ...srv });
+        added += 1;
+      }
+    }
+    rec.mcpServers = current;
+    const status = buildMockAssetsStatus(engine, rec);
+    return { added, updated, total: current.length, status };
+  },
+
+  async toggleMcpServer(
+    engine: string,
+    name: string,
+    serverName: string,
+    enabled: boolean
+  ): Promise<ProfileAssetsStatus> {
+    const spec = MOCK_ENGINE_ASSETS[engine] ?? MOCK_ENGINE_ASSETS.codex;
+    if (!spec.supportsMcpToggle) {
+      throw new Error(`Engine "${engine}" does not support toggling MCP servers.`);
+    }
+    const rec = findRecord(engine, name);
+    const list = rec.mcpServers ?? [];
+    const target = list.find((s) => s.name === serverName);
+    if (!target) throw new Error(`MCP server "${serverName}" not found.`);
+    target.enabled = enabled;
+    return buildMockAssetsStatus(engine, rec);
+  },
+
+  async removeMcpServer(
+    engine: string,
+    name: string,
+    serverName: string
+  ): Promise<ProfileAssetsStatus> {
+    const rec = findRecord(engine, name);
+    const list = rec.mcpServers ?? [];
+    const idx = list.findIndex((s) => s.name === serverName);
+    if (idx < 0) throw new Error(`MCP server "${serverName}" not found.`);
+    list.splice(idx, 1);
+    rec.mcpServers = list;
+    return buildMockAssetsStatus(engine, rec);
+  },
+
+  async cliInstallInfo(): Promise<CliInstallInfo> {
+    if (currentOs === "windows") {
+      return {
+        binaryName: "pi.exe",
+        bundledPath: "C:\\Program Files\\Profile Isolator\\pi.exe",
+        onPath: false,
+        pathLocation: null,
+        installHint:
+          '$p = [Environment]::GetEnvironmentVariable("Path","User"); [Environment]::SetEnvironmentVariable("Path","$p;C:\\Program Files\\Profile Isolator","User")',
+      };
+    }
+    if (currentOs === "linux") {
+      return {
+        binaryName: "pi",
+        bundledPath: "/usr/lib/profile-isolator/pi",
+        onPath: true,
+        pathLocation: "/usr/local/bin/pi",
+        installHint: "ln -sf /usr/lib/profile-isolator/pi ~/.local/bin/pi",
+      };
+    }
+    return {
+      binaryName: "pi",
+      bundledPath: "/Applications/Profile Isolator.app/Contents/MacOS/pi",
+      onPath: true,
+      pathLocation: "/usr/local/bin/pi",
+      installHint:
+        "sudo ln -sf '/Applications/Profile Isolator.app/Contents/MacOS/pi' /usr/local/bin/pi",
+    };
   },
 
   async appAbout(): Promise<AppAbout> {

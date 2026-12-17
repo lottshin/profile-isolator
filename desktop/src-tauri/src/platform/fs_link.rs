@@ -192,6 +192,43 @@ pub fn wipe_path_safe(path: &Path) -> AppResult<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+#[allow(dead_code)]
+#[repr(C)]
+struct ByHandleFileInformation {
+    file_attributes: u32,
+    creation_time: [u32; 2],
+    last_access_time: [u32; 2],
+    last_write_time: [u32; 2],
+    volume_serial_number: u32,
+    file_size_high: u32,
+    file_size_low: u32,
+    number_of_links: u32,
+    file_index_high: u32,
+    file_index_low: u32,
+}
+
+#[cfg(windows)]
+fn windows_file_info(path: &Path) -> Option<ByHandleFileInformation> {
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileInformationByHandle(handle: RawHandle, info: *mut ByHandleFileInformation)
+            -> i32;
+    }
+
+    // Open read-only shared so we never disrupt a running CLI process
+    let f = fs::OpenOptions::new().read(true).open(path).ok()?;
+    let mut info: ByHandleFileInformation = unsafe { std::mem::zeroed() };
+    let ok = unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut info) };
+    if ok == 0 {
+        None
+    } else {
+        Some(info)
+    }
+}
+
 /// Return the number of hard links pointing to the file's inode/file-index.
 /// Works on both Windows (Win32 `GetFileInformationByHandle`) and Unix (`MetadataExt::nlink`).
 pub fn hard_link_count(path: &Path) -> Option<u64> {
@@ -203,38 +240,42 @@ pub fn hard_link_count(path: &Path) -> Option<u64> {
 
     #[cfg(windows)]
     {
-        use std::os::windows::io::{AsRawHandle, RawHandle};
+        windows_file_info(path).map(|info| u64::from(info.number_of_links))
+    }
 
-        #[repr(C)]
-        struct ByHandleFileInformation {
-            file_attributes: u32,
-            creation_time: [u32; 2],
-            last_access_time: [u32; 2],
-            last_write_time: [u32; 2],
-            volume_serial_number: u32,
-            file_size_high: u32,
-            file_size_low: u32,
-            number_of_links: u32,
-            file_index_high: u32,
-            file_index_low: u32,
-        }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        None
+    }
+}
 
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn GetFileInformationByHandle(
-                handle: RawHandle,
-                info: *mut ByHandleFileInformation,
-            ) -> i32;
-        }
+/// Return `true` if `a` and `b` refer to the exact same underlying file (via inode on Unix
+/// or volume serial + file index on Windows). Follows symlinks.
+pub fn same_file_identity(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (Ok(ma), Ok(mb)) = (fs::metadata(a), fs::metadata(b)) else {
+            return false;
+        };
+        ma.dev() == mb.dev() && ma.ino() == mb.ino()
+    }
 
-        // Open read-only shared so we never disrupt a running CLI process
-        let f = fs::OpenOptions::new().read(true).open(path).ok()?;
-        let mut info: ByHandleFileInformation = unsafe { std::mem::zeroed() };
-        let ok = unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut info) };
-        if ok == 0 {
-            return None;
-        }
-        Some(u64::from(info.number_of_links))
+    #[cfg(windows)]
+    {
+        let (Some(ia), Some(ib)) = (windows_file_info(a), windows_file_info(b)) else {
+            return false;
+        };
+        ia.volume_serial_number == ib.volume_serial_number
+            && ia.file_index_high == ib.file_index_high
+            && ia.file_index_low == ib.file_index_low
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (a, b);
+        false
     }
 }
 
@@ -513,6 +554,13 @@ pub fn write_file_atomic(path: &Path, content: &[u8], sensitive: bool) -> AppRes
         }
     }
 
+    #[cfg(unix)]
+    let effective_sensitive = sensitive || {
+        use std::os::unix::fs::PermissionsExt;
+        fs::symlink_metadata(path)
+            .is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o077) == 0)
+    };
+
     #[cfg(not(unix))]
     let _ = sensitive;
 
@@ -525,7 +573,7 @@ pub fn write_file_atomic(path: &Path, content: &[u8], sensitive: bool) -> AppRes
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            if sensitive {
+            if effective_sensitive {
                 opts.mode(0o600);
             }
         }
@@ -557,7 +605,7 @@ pub fn write_file_atomic(path: &Path, content: &[u8], sensitive: bool) -> AppRes
     let mut guard = TempFileGuard::new(tmp_path.clone());
 
     #[cfg(unix)]
-    if sensitive {
+    if effective_sensitive {
         use std::os::unix::fs::PermissionsExt;
         file.set_permissions(fs::Permissions::from_mode(0o600))?;
     }
@@ -704,6 +752,16 @@ mod tests {
         // Overwrite existing secret file and verify 0600 persists with zero .tmp files left
         write_file_atomic(&secret, b"{\"key\":\"sk-2\"}\n", true).unwrap();
         assert_eq!(fs::read_to_string(&secret).unwrap(), "{\"key\":\"sk-2\"}\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&secret).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Overwrite existing 0600 file with sensitive=false must preserve 0600 mode
+        write_file_atomic(&secret, b"{\"key\":\"sk-3\"}\n", false).unwrap();
+        assert_eq!(fs::read_to_string(&secret).unwrap(), "{\"key\":\"sk-3\"}\n");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

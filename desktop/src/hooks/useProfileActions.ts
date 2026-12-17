@@ -27,6 +27,7 @@ interface UseProfileActionsParams {
   openCreatedProfile: (engineKey: string, name: string) => void;
   clearInspectedIfTarget: (engineKey: string, name: string) => void;
   onActivateCreatedEngine: (engineKey: EngineId) => void;
+  onInvalidateBatchResult?: (engineKey: string, name: string) => void;
 }
 
 export function useProfileActions({
@@ -44,6 +45,7 @@ export function useProfileActions({
   openCreatedProfile,
   clearInspectedIfTarget,
   onActivateCreatedEngine,
+  onInvalidateBatchResult,
 }: UseProfileActionsParams) {
   const [newModalOpen, setNewModalOpen] = useState(false);
   const [newModalEngine, setNewModalEngine] = useState<string>("codex");
@@ -79,6 +81,16 @@ export function useProfileActions({
         setBusy(true);
         try {
           await api.createProfile(engineKey, name, fromCurrent, force);
+          const trimmedName = name.trim();
+          const existingMatch = (profilesByEngine[engineKey] ?? []).find(
+            (p) => p.name.toLowerCase() === trimmedName.toLowerCase()
+          );
+          if (existingMatch) {
+            onInvalidateBatchResult?.(engineKey, existingMatch.name);
+          }
+          if (!existingMatch || existingMatch.name !== trimmedName) {
+            onInvalidateBatchResult?.(engineKey, trimmedName);
+          }
           if (!fromCurrent && preset) {
             const presetFiles = buildFilesFromPreset(engineKey, preset);
             if (presetFiles.config) await api.saveFile(engineKey, name, "config", presetFiles.config);
@@ -115,6 +127,8 @@ export function useProfileActions({
     },
     [
       setBusy,
+      profilesByEngine,
+      onInvalidateBatchResult,
       refreshEngine,
       onActivateCreatedEngine,
       openCreatedProfile,
@@ -147,12 +161,20 @@ export function useProfileActions({
         },
         async () => {
           await deleteProfile(engineKey, targetName);
+          onInvalidateBatchResult?.(engineKey, targetName);
           clearInspectedIfTarget(engineKey, targetName);
           flash("ok", interpolate(dict.modals.deleteProfile.deletedToast, { name: targetName }));
         }
       );
     },
-    [requestConfirm, deleteProfile, clearInspectedIfTarget, flash, dict.modals.deleteProfile]
+    [
+      requestConfirm,
+      deleteProfile,
+      onInvalidateBatchResult,
+      clearInspectedIfTarget,
+      flash,
+      dict.modals.deleteProfile,
+    ]
   );
 
   const copyToClipboard = useCallback(

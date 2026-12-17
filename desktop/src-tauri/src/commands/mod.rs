@@ -1,6 +1,7 @@
 //! Tauri IPC command handlers delegating to modular core services.
 //! Heavy filesystem / process operations run off the UI thread via `spawn_blocking`.
 
+use crate::cli_companion::cli_install_info;
 use crate::config::paths::PathResolver;
 use crate::config::{
     get_profiles_base, load_global_settings, load_settings, set_close_to_tray,
@@ -11,9 +12,10 @@ use crate::engines::secrets::mask_secret;
 use crate::engines::{engines, get_engine, validate_file};
 use crate::error::AppResult;
 use crate::models::{
-    AppAbout, BackupExportResult, BackupImportResult, BackupInspectResult, CacheReport, CliStatus,
-    ConnectionTestResult, EngineInfo, FileValidation, GlobalSettings, IsolationAudit,
-    IsolatorSettings, LaunchResult, PlatformInfo, ProfileSummary, TerminalInfo, UpdateInfo,
+    AppAbout, BackupExportResult, BackupImportResult, BackupInspectResult, CacheReport,
+    CliInstallInfo, CliStatus, ConnectionTestResult, EngineInfo, FileValidation, GlobalSettings,
+    IsolationAudit, IsolatorSettings, LaunchResult, McpSyncResult, PlatformInfo,
+    ProfileAssetsStatus, ProfileMeta, ProfileSummary, TerminalInfo, UpdateInfo,
 };
 use crate::network::{check_update, test_connection};
 use crate::platform::cli::all_cli_statuses;
@@ -21,8 +23,10 @@ use crate::platform::opener::{open_path, pick_folder};
 use crate::platform::platform_info;
 use crate::platform::terminal::list_terminals;
 use crate::profiles::{
-    copy_profile, create_profile, delete_profile, launch_profile, list_profiles, read_profile_file,
-    rename_profile, save_profile_file, set_profile_order,
+    copy_profile, create_profile, delete_profile, get_profile_assets, get_profile_meta,
+    launch_profile, list_profiles, read_profile_file, remove_mcp_server, rename_profile,
+    save_profile_file, set_instruction_shared, set_profile_meta, set_profile_order,
+    sync_mcp_servers, toggle_mcp_server,
 };
 use crate::sessions::{
     enable_shared_sessions, enable_shared_sessions_all, session_share_status, set_session_policy,
@@ -32,7 +36,7 @@ use crate::storage::migrate::{set_profiles_base, set_profiles_root};
 use crate::storage::{
     cache_report, clean_all_profile_caches, clean_profile_cache, set_sandbox_cache_root,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 async fn blocking<F, T>(f: F) -> Result<T, String>
@@ -362,6 +366,7 @@ pub async fn cmd_test_connection(
     model: Option<String>,
     profile_name: Option<String>,
     auth_header: Option<String>,
+    proxy_env: Option<BTreeMap<String, String>>,
 ) -> Result<ConnectionTestResult, String> {
     blocking(move || {
         test_connection(
@@ -371,6 +376,7 @@ pub async fn cmd_test_connection(
             model.as_deref(),
             profile_name.as_deref(),
             auth_header.as_deref(),
+            proxy_env.as_ref(),
         )
     })
     .await
@@ -413,4 +419,72 @@ pub async fn cmd_import_backup(
 #[tauri::command]
 pub fn cmd_refresh_tray(app: tauri::AppHandle) {
     crate::tray::refresh_tray_menu(&app);
+}
+
+#[tauri::command]
+pub fn cmd_cli_install_info() -> CliInstallInfo {
+    cli_install_info()
+}
+
+#[tauri::command]
+pub async fn cmd_get_profile_meta(engine: String, name: String) -> Result<ProfileMeta, String> {
+    blocking(move || get_profile_meta(&engine, &name)).await
+}
+
+#[tauri::command]
+pub async fn cmd_set_profile_meta(
+    engine: String,
+    name: String,
+    note: String,
+    extra_env: BTreeMap<String, String>,
+) -> Result<ProfileSummary, String> {
+    blocking(move || set_profile_meta(&engine, &name, &note, extra_env)).await
+}
+
+#[tauri::command]
+pub async fn cmd_get_profile_assets(
+    engine: String,
+    name: String,
+) -> Result<ProfileAssetsStatus, String> {
+    blocking(move || get_profile_assets(&engine, &name)).await
+}
+
+#[tauri::command]
+pub async fn cmd_set_instruction_shared(
+    engine: String,
+    name: String,
+    shared: bool,
+) -> Result<ProfileAssetsStatus, String> {
+    blocking(move || set_instruction_shared(&engine, &name, shared)).await
+}
+
+#[tauri::command]
+pub async fn cmd_sync_mcp_servers(
+    engine: String,
+    name: String,
+    source_kind: String,
+    source_profile: Option<String>,
+    server_names: Option<Vec<String>>,
+) -> Result<McpSyncResult, String> {
+    blocking(move || sync_mcp_servers(&engine, &name, &source_kind, source_profile, server_names))
+        .await
+}
+
+#[tauri::command]
+pub async fn cmd_toggle_mcp_server(
+    engine: String,
+    name: String,
+    server_name: String,
+    enabled: bool,
+) -> Result<ProfileAssetsStatus, String> {
+    blocking(move || toggle_mcp_server(&engine, &name, &server_name, enabled)).await
+}
+
+#[tauri::command]
+pub async fn cmd_remove_mcp_server(
+    engine: String,
+    name: String,
+    server_name: String,
+) -> Result<ProfileAssetsStatus, String> {
+    blocking(move || remove_mcp_server(&engine, &name, &server_name)).await
 }

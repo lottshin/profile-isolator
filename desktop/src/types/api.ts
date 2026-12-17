@@ -60,6 +60,8 @@ export interface ProfileSummary {
   sessionsShareTarget: string;
   sessionMode?: SessionMode;
   projectViewCwd?: string | null;
+  note?: string;
+  extraEnvCount?: number;
 }
 
 export interface PlatformInfo {
@@ -194,6 +196,16 @@ export interface ConfirmOptions {
   danger?: boolean;
 }
 
+export interface TestConnectionParams {
+  engine: string;
+  baseUrl?: string | null;
+  apiKey?: string | null;
+  model?: string | null;
+  profileName?: string | null;
+  authHeader?: "bearer" | "x-api-key" | null;
+  proxyEnv?: Record<string, string> | null;
+}
+
 export interface ConnectionTestResult {
   ok: boolean;
   statusCode: number | null;
@@ -202,6 +214,7 @@ export interface ConnectionTestResult {
   message: string;
   modelCount: number | null;
   modelFound: boolean | null;
+  models?: string[];
 }
 
 export interface UpdateInfo {
@@ -245,4 +258,66 @@ export interface BackupImportResult {
   overwritten: number;
   skipped: number;
   engineCounts: Record<string, number>;
+}
+
+export interface ProfileMeta {
+  note: string;
+  extraEnv: Record<string, string>;
+}
+
+export interface InstructionStatus {
+  fileName: string;
+  profilePath: string;
+  defaultPath: string;
+  mode: "shared" | "isolated" | "missing";
+  linkKind: "symlink" | "hardlink" | null;
+  profileExists: boolean;
+  defaultExists: boolean;
+}
+
+export interface McpServerEntry {
+  name: string;
+  transport: string;
+  detail: string;
+  enabled: boolean;
+}
+
+export interface McpSourceInfo {
+  kind: "default" | "profile";
+  profile: string | null;
+  label: string;
+  servers: McpServerEntry[];
+}
+
+export interface ProfileAssetsStatus {
+  engine: string;
+  profile: string;
+  instruction: InstructionStatus;
+  mcpConfigFile: string;
+  mcpSectionKey: string;
+  supportsMcpToggle: boolean;
+  mcpServers: McpServerEntry[];
+  mcpParseError: string | null;
+  mcpSources: McpSourceInfo[];
+}
+
+export interface McpSyncResult {
+  added: number;
+  updated: number;
+  total: number;
+  status: ProfileAssetsStatus;
+}
+
+export interface CliInstallInfo {
+  binaryName: string;
+  bundledPath: string | null;
+  onPath: boolean;
+  pathLocation: string | null;
+  installHint: string;
+}
+
+export interface BatchTestEntry {
+  status: "queued" | "running" | "done";
+  result?: ConnectionTestResult;
+  error?: string;
 }

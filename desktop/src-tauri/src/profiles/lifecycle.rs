@@ -8,7 +8,7 @@ use super::files::{
 use crate::config::paths::{
     ensure_root_gitignore, join_rel_path, safe_name, same_path, PathResolver,
 };
-use crate::engines::secrets::{write_secret_text, write_text};
+use crate::engines::secrets::{sanitize_url_for_display, write_secret_text, write_text};
 use crate::engines::{get_engine, is_secret_file, stub_primary, stub_secondary, summarize_profile};
 use crate::error::{AppError, AppResult};
 use crate::models::{EngineInfo, ProfileSummary};
@@ -61,6 +61,25 @@ pub fn set_profile_order_with(
     write_file_atomic(&order_file(&root), format!("{text}\n").as_bytes(), false)
 }
 
+fn sanitize_provider_for_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.contains("://") {
+        return sanitize_url_for_display(trimmed);
+    }
+    let without_query = trimmed.split(['?', '#']).next().unwrap_or(trimmed);
+    if !without_query.chars().any(char::is_whitespace) {
+        if let Some((_, host)) = without_query.rsplit_once('@') {
+            if !host.is_empty() {
+                return host.to_string();
+            }
+        }
+    }
+    without_query.to_string()
+}
+
 pub(crate) fn profile_summary_with(
     resolver: &PathResolver,
     engine: &EngineInfo,
@@ -86,6 +105,8 @@ pub(crate) fn profile_summary_with(
         String::new()
     };
 
+    let meta = super::meta::read_profile_meta(dir);
+
     ProfileSummary {
         name: dir
             .file_name()
@@ -93,9 +114,9 @@ pub(crate) fn profile_summary_with(
             .unwrap_or_default(),
         path: dir.display().to_string(),
         model: cfg.model,
-        provider: cfg.provider,
-        provider_name: cfg.provider_name,
-        base_url: cfg.base_url,
+        provider: sanitize_provider_for_display(&cfg.provider),
+        provider_name: sanitize_provider_for_display(&cfg.provider_name),
+        base_url: sanitize_url_for_display(&cfg.base_url),
         has_config: primary.is_file(),
         has_auth,
         has_catalog: cfg.has_catalog,
@@ -104,6 +125,8 @@ pub(crate) fn profile_summary_with(
         sessions_share_target,
         session_mode,
         project_view_cwd,
+        note: meta.note,
+        extra_env_count: meta.extra_env.len(),
     }
 }
 
@@ -407,6 +430,7 @@ pub fn copy_profile_with(
 
     // Preserve source profile's explicit session policy without unexpectedly linking isolated copies
     write_session_policy(&dst, &src_policy)?;
+    super::meta::copy_profile_meta(&src, &dst)?;
     if src_policy == "shared"
         && (!engine.session_dirs.is_empty() || !engine.session_files.is_empty())
     {
@@ -504,4 +528,76 @@ pub fn rename_profile_with(
     }
 
     Ok(to.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diagnostics::doctor_report_with;
+    use crate::profiles::save_profile_file_with;
+    use crate::test_support::TempDir;
+
+    #[test]
+    fn profile_summary_and_doctor_sanitize_embedded_url_credentials_and_query() {
+        let tmp = TempDir::new("summary-sanitize");
+        let resolver = PathResolver::with_home(tmp.path().to_path_buf());
+        create_profile_with(&resolver, "claude", "relay", false, false).unwrap();
+        save_profile_file_with(
+            &resolver,
+            "claude",
+            "relay",
+            "config",
+            r#"{"env":{"ANTHROPIC_BASE_URL":"https://alice:hunter2@proxy.example.com/v1?api_key=leak#frag"}}"#,
+        )
+        .unwrap();
+
+        let list = list_profiles_with(&resolver, "claude").unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].base_url, "https://***:***@proxy.example.com/v1");
+        assert_eq!(list[0].provider, "proxy.example.com");
+        assert_eq!(list[0].provider_name, "proxy.example.com");
+
+        // Internal summarize_profile stays intact so network validation still sees raw URL
+        let claude = get_engine("claude").unwrap();
+        let raw = summarize_profile(&claude, &resolver.profile_path(&claude, "relay").unwrap()).0;
+        assert!(raw.base_url.contains("alice:hunter2@"));
+
+        // Doctor report does not leak password or query string
+        let report = doctor_report_with(&resolver, "claude", Some("relay".into())).unwrap();
+        assert!(!report.contains("hunter2"));
+        assert!(!report.contains("leak"));
+
+        assert_eq!(sanitize_provider_for_display("My Proxy"), "My Proxy");
+        assert_eq!(
+            sanitize_provider_for_display("tok@proxy.example.com?k=1"),
+            "proxy.example.com"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_profile_preserves_0600_for_codex_mcp_config() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TempDir::new("copy-codex-mcp");
+        let resolver = PathResolver::with_home(tmp.path().to_path_buf());
+        let codex = get_engine("codex").unwrap();
+        create_profile_with(&resolver, "codex", "src", false, false).unwrap();
+        save_profile_file_with(
+            &resolver,
+            "codex",
+            "src",
+            "config",
+            "model = \"gpt-5.4\"\n\n[mcp_servers.gh]\ncommand = \"npx\"\n",
+        )
+        .unwrap();
+
+        let dst_name = copy_profile_with(&resolver, "codex", "src", Some("dst".into())).unwrap();
+        let dst_cfg = resolver
+            .profile_path(&codex, &dst_name)
+            .unwrap()
+            .join("config.toml");
+        let mode = fs::metadata(&dst_cfg).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
 }

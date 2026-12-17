@@ -43,18 +43,27 @@ impl LaunchSpec {
 }
 
 fn is_safe_env_name(name: &str) -> bool {
-    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    let bytes = name.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && bytes[1..]
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 /// Remove conflicting env vars and apply profile env vars to a child `Command`.
-fn apply_launch_env(cmd: &mut Command, spec: &LaunchSpec) {
+pub(crate) fn apply_launch_env(cmd: &mut Command, spec: &LaunchSpec) {
     for k in &spec.unset_vars {
         if is_safe_env_name(k) {
             cmd.env_remove(k);
         }
     }
     for (k, v) in &spec.env_vars {
-        cmd.env(k, v);
+        if is_safe_env_name(k) {
+            cmd.env(k, v);
+        }
     }
 }
 
@@ -76,6 +85,7 @@ pub fn format_posix_unsets(unset_vars: &[String]) -> String {
 pub fn format_posix_exports(env_vars: &[(&str, &str)]) -> String {
     env_vars
         .iter()
+        .filter(|(k, _)| is_safe_env_name(k))
         .map(|(k, v)| format!("export {k}={}", posix_quote(v)))
         .collect::<Vec<_>>()
         .join("; ")
@@ -94,6 +104,7 @@ pub fn format_powershell_unset_lines(unset_vars: &[String]) -> Vec<String> {
 pub fn format_powershell_env_lines(env_vars: &[(&str, &str)]) -> Vec<String> {
     env_vars
         .iter()
+        .filter(|(k, _)| is_safe_env_name(k))
         .map(|(k, v)| format!("$env:{k} = '{}'", ps_quote(v)))
         .collect()
 }
@@ -108,6 +119,45 @@ pub fn format_cmd_unsets(unset_vars: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Format an ordered list of `(key, value)` pairs as Windows `cmd.exe` `set "KEY=VAL"` lines.
+/// Filters unsafe variable names and rejects any value containing `%`, `!`, `"`, or control
+/// characters rather than emitting lossy or injectable `cmd.exe` expansions.
+pub fn format_cmd_exports_checked(env_vars: &[(&str, &str)]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for &(k, v) in env_vars {
+        if !is_safe_env_name(k) {
+            continue;
+        }
+        if v.chars()
+            .any(|c| matches!(c, '%' | '!' | '"') || c.is_control())
+        {
+            return Err(format!(
+                "Environment variable '{k}' contains characters that cannot be safely emitted for cmd.exe (%, !, or \"). Use --shell pwsh or `pi run` instead."
+            ));
+        }
+        out.push(format!("set \"{k}={v}\""));
+    }
+    Ok(out)
+}
+
+/// Alias for [`format_cmd_exports_checked`].
+pub fn format_cmd_exports(env_vars: &[(&str, &str)]) -> Result<Vec<String>, String> {
+    format_cmd_exports_checked(env_vars)
+}
+
+fn effective_cmd_unsets(spec: &LaunchSpec) -> Vec<String> {
+    spec.unset_vars
+        .iter()
+        .filter(|u| {
+            !spec
+                .env_vars
+                .iter()
+                .any(|(k, _)| is_safe_env_name(k) && k.eq_ignore_ascii_case(u))
+        })
+        .cloned()
+        .collect()
+}
+
 fn format_cmd_unset_prefix(unset_vars: &[String]) -> String {
     let unsets = format_cmd_unsets(unset_vars);
     if unsets.is_empty() {
@@ -119,11 +169,22 @@ fn format_cmd_unset_prefix(unset_vars: &[String]) -> String {
     }
 }
 
+fn is_safe_cmd_banner_value(v: &str) -> bool {
+    !v.is_empty()
+        && v.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'_' | b'-' | b'.' | b'/' | b'\\' | b':' | b'@' | b'+' | b'='
+                )
+        })
+}
+
 /// Build the Windows `cmd.exe /k` prefix that scrubs conflicting env vars, sets the title,
 /// and invokes `call` (followed by separate argv CLI path & args).
 pub fn build_cmd_cli_prefix(spec: &LaunchSpec) -> String {
     let safe_title = sanitize_title(&spec.title);
-    let unset_prefix = format_cmd_unset_prefix(&spec.unset_vars);
+    let unset_prefix = format_cmd_unset_prefix(&effective_cmd_unsets(spec));
     // Unconditional `&` ensures a non-zero ERRORLEVEL from `set UNDEFINED=` never aborts `call`.
     format!("{unset_prefix}title {safe_title} & call")
 }
@@ -131,7 +192,7 @@ pub fn build_cmd_cli_prefix(spec: &LaunchSpec) -> String {
 /// Build the Windows `cmd.exe /k` interactive banner displaying title and all injected env vars.
 pub fn build_cmd_banner(spec: &LaunchSpec) -> String {
     let safe_title = sanitize_title(&spec.title);
-    let unset_prefix = format_cmd_unset_prefix(&spec.unset_vars);
+    let unset_prefix = format_cmd_unset_prefix(&effective_cmd_unsets(spec));
     let mut parts = vec![
         format!("title {safe_title}"),
         format!(
@@ -140,8 +201,17 @@ pub fn build_cmd_banner(spec: &LaunchSpec) -> String {
             sanitize_title(&spec.profile_name)
         ),
     ];
-    for (k, _) in &spec.env_vars {
-        parts.push(format!("echo [{}] {k} = %{k}%", spec.engine_key));
+    for (k, v) in &spec.env_vars {
+        if !is_safe_env_name(k) {
+            continue;
+        }
+        if crate::engines::secrets::is_sensitive_env_entry(k, v) {
+            parts.push(format!("echo [{}] {k} = (hidden)", spec.engine_key));
+        } else if is_safe_cmd_banner_value(v) {
+            parts.push(format!("echo [{}] {k} = {v}", spec.engine_key));
+        } else {
+            parts.push(format!("echo [{}] {k} = (set)", spec.engine_key));
+        }
     }
     parts.push(format!("echo Type: {}", spec.engine_cmd_name));
     format!("{unset_prefix}{}", parts.join(" & "))
@@ -254,8 +324,9 @@ fn select_auto_terminal(detected: &[TerminalInfo]) -> Option<TerminalInfo> {
 /// Sanitize a window title for Windows `cmd` / terminal titles.
 pub fn sanitize_title(raw: &str) -> String {
     raw.chars()
+        .filter(|c| !c.is_control())
         .map(|c| match c {
-            '&' | '|' | '<' | '>' | '^' | '"' | '\r' | '\n' => ' ',
+            '&' | '|' | '<' | '>' | '^' | '"' | '%' | ';' | '!' => ' ',
             _ => c,
         })
         .collect()
@@ -263,7 +334,18 @@ pub fn sanitize_title(raw: &str) -> String {
 
 /// Escape a string for AppleScript double-quoted string literals.
 pub fn escape_applescript_string(s: &str) -> String {
-    s.replace('\\', r"\\").replace('"', r#"\""#)
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() {
+            continue;
+        }
+        match c {
+            '\\' => out.push_str(r"\\"),
+            '"' => out.push_str(r#"\""#),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// Quote a single argument safely for POSIX `/bin/sh`, `bash`, and `zsh`
@@ -324,12 +406,17 @@ pub fn build_posix_shell_script(
             posix_quote(&spec.engine_key),
             posix_quote(&spec.profile_name),
         ));
-        for (k, v) in &pairs {
+        for (k, v) in pairs.iter().filter(|(k, _)| is_safe_env_name(k)) {
+            let shown = if crate::engines::secrets::is_sensitive_env_entry(k, v) {
+                "(hidden)"
+            } else {
+                v
+            };
             stmts.push(format!(
                 "printf '[%s] %s = %s\\n' {} {} {}",
                 posix_quote(&spec.engine_key),
                 posix_quote(k),
-                posix_quote(v),
+                posix_quote(shown),
             ));
         }
         stmts.push(format!(
@@ -377,11 +464,18 @@ pub fn build_powershell_script(spec: &LaunchSpec) -> String {
             ps_quote(&spec.engine_key),
             ps_quote(&spec.profile_name)
         ));
-        for (k, _) in &pairs {
-            lines.push(format!(
-                "Write-Host ('[{}] {k} = ' + $env:{k}) -ForegroundColor DarkGray",
-                ps_quote(&spec.engine_key),
-            ));
+        for (k, v) in pairs.iter().filter(|(k, _)| is_safe_env_name(k)) {
+            if crate::engines::secrets::is_sensitive_env_entry(k, v) {
+                lines.push(format!(
+                    "Write-Host ('[{}] {k} = (hidden)') -ForegroundColor DarkGray",
+                    ps_quote(&spec.engine_key),
+                ));
+            } else {
+                lines.push(format!(
+                    "Write-Host ('[{}] {k} = ' + $env:{k}) -ForegroundColor DarkGray",
+                    ps_quote(&spec.engine_key),
+                ));
+            }
         }
         lines.push(format!(
             "Write-Host 'Type: {}' -ForegroundColor DarkGray",
@@ -521,6 +615,38 @@ fn resolve_windows_cli_path(cli: &str) -> AppResult<String> {
     Ok(launch_path.display().to_string())
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn escape_wt_arg(s: &str) -> String {
+    s.replace(';', r"\;")
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn encode_powershell_command(script: &str) -> String {
+    use base64::Engine as _;
+    let mut bytes = Vec::with_capacity(script.len() * 2);
+    for unit in script.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn build_wt_args(spec: &LaunchSpec, shell_exe: &str) -> Vec<String> {
+    let script = build_powershell_script(spec);
+    vec![
+        "-d".into(),
+        escape_wt_arg(&spec.work_dir),
+        "--title".into(),
+        escape_wt_arg(&sanitize_title(&spec.title)),
+        "--".into(),
+        escape_wt_arg(shell_exe),
+        "-NoLogo".into(),
+        "-NoExit".into(),
+        "-EncodedCommand".into(),
+        encode_powershell_command(&script),
+    ]
+}
+
 #[cfg(target_os = "windows")]
 fn launch_os_terminal(term: &TerminalInfo, spec: &LaunchSpec) -> AppResult<()> {
     use std::os::windows::process::CommandExt;
@@ -533,31 +659,20 @@ fn launch_os_terminal(term: &TerminalInfo, spec: &LaunchSpec) -> AppResult<()> {
 
     match term.id.as_str() {
         "wt" => {
-            // Windows Terminal uses single-instance IPC, which drops parent env vars on new tabs/windows.
-            // Launch PowerShell inside `wt.exe` with explicit Remove-Item Env: + `$env:<KEY>='<VAL>'` in the script!
+            // Windows Terminal uses single-instance IPC (dropping parent env vars) and splits
+            // subcommands on `;`. Escape `;` in path/title/shell args and pass the PowerShell
+            // script via `-EncodedCommand` (UTF-16LE base64) so env values can never split tabs.
             let shell_exe = find_binary_on_path("pwsh")
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "powershell.exe".into());
-            let script = build_powershell_script(&effective_spec);
             let wt_bin = term.path.as_deref().unwrap_or("wt.exe");
             let mut cmd = Command::new(wt_bin);
             apply_launch_env(&mut cmd, &effective_spec);
-            cmd.args([
-                "-d",
-                &effective_spec.work_dir,
-                "--title",
-                &sanitize_title(&effective_spec.title),
-                "--",
-                &shell_exe,
-                "-NoLogo",
-                "-NoExit",
-                "-Command",
-                &script,
-            ])
-            .spawn()
-            .map_err(|e| {
-                AppError::TerminalLaunch(format!("Failed to launch Windows Terminal: {e}"))
-            })?;
+            cmd.args(build_wt_args(&effective_spec, &shell_exe))
+                .spawn()
+                .map_err(|e| {
+                    AppError::TerminalLaunch(format!("Failed to launch Windows Terminal: {e}"))
+                })?;
             Ok(())
         }
         "pwsh" | "powershell" => {
@@ -664,7 +779,8 @@ fn prepare_warp_launch_config(
         serde_json::to_string(&spec.work_dir)?,
         serde_json::to_string(script)?,
     );
-    crate::platform::fs_link::write_file_atomic(&cfg_file, yaml.as_bytes(), false)?;
+    let sensitive = !spec.env_vars.is_empty() || script.contains("export ");
+    crate::platform::fs_link::write_file_atomic(&cfg_file, yaml.as_bytes(), sensitive)?;
     Ok((cfg_name, cfg_file))
 }
 
@@ -1204,9 +1320,10 @@ mod tests {
             !cmd_banner.contains("&&"),
             "cmd.exe banner must use unconditional `&` so `set UNDEFINED=` never short-circuits"
         );
-        assert!(cmd_banner.contains("OPENCODE_CONFIG_DIR = %OPENCODE_CONFIG_DIR%"));
-        assert!(cmd_banner.contains("XDG_DATA_HOME = %XDG_DATA_HOME%"));
-        assert!(cmd_banner.contains("XDG_CACHE_HOME = %XDG_CACHE_HOME%"));
+        assert!(cmd_banner.contains("OPENCODE_CONFIG_DIR = /home/alice/OpenCodeProfiles/zen"));
+        assert!(cmd_banner.contains("XDG_DATA_HOME = /home/alice/OpenCodeProfiles/zen/data"));
+        assert!(cmd_banner.contains("XDG_CACHE_HOME = /home/alice/OpenCodeProfiles/zen/cache"));
+        assert!(!cmd_banner.contains('%'));
 
         let cmd_cli_prefix = build_cmd_cli_prefix(&spec_cli);
         assert_eq!(
@@ -1263,6 +1380,12 @@ mod tests {
         );
         assert!(file1.is_file());
         assert!(file2.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&file1).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
         let body = std::fs::read_to_string(&file1).unwrap();
         assert!(body.contains("unset OPENAI_API_KEY OPENAI_BASE_URL"));
         assert!(!body.contains("exec /bin/zsh"));
@@ -1278,10 +1401,12 @@ mod tests {
     #[test]
     fn applescript_and_title_sanitization() {
         assert_eq!(escape_applescript_string(r#"a"b\c"#), r#"a\"b\\c"#);
+        assert_eq!(escape_applescript_string("a\x1b\nb\rc\0"), "abc");
         assert_eq!(
             sanitize_title("codex & claude | <test>"),
             "codex   claude    test "
         );
+        assert_eq!(sanitize_title("a%b;c!d\x1b\n\r"), "a b c d");
     }
 
     #[test]
@@ -1303,5 +1428,121 @@ mod tests {
                 "/usr/local/bin/codex"
             ]
         );
+    }
+
+    #[test]
+    fn banners_mask_sensitive_env_vars_and_proxy_credentials_across_all_shells() {
+        let mut spec = sample_spec(false);
+        spec.env_vars
+            .push(("MY_API_KEY".into(), "sk-secret-999".into()));
+        spec.env_vars.push((
+            "HTTPS_PROXY".into(),
+            "http://alice:hunter2@proxy.internal:8080".into(),
+        ));
+        spec.env_vars.push(("PUBLIC_FLAG".into(), "enabled".into()));
+        spec.env_vars
+            .push(("CMD_INJECT".into(), "ok&calc.exe".into()));
+        spec.env_vars.push(("EMPTY_PUBLIC".into(), String::new()));
+        spec.env_vars.push(("BAD;KEY".into(), "nope".into()));
+        spec.env_vars.push(("1DIGIT".into(), "nope".into()));
+        // Case-insensitive overlap with unset_vars must NOT be wiped by cmd.exe /k prefix
+        spec.env_vars
+            .push(("openai_base_url".into(), "https://relay.example".into()));
+
+        let posix = build_posix_shell_script(&spec, "/bin/bash", false);
+        assert!(posix.contains("printf '[%s] %s = %s\\n' codex MY_API_KEY '(hidden)'"));
+        assert!(posix.contains("printf '[%s] %s = %s\\n' codex HTTPS_PROXY '(hidden)'"));
+        assert!(posix.contains("printf '[%s] %s = %s\\n' codex PUBLIC_FLAG enabled"));
+        assert!(!posix.contains("BAD;KEY"));
+        assert!(!posix.contains("1DIGIT"));
+
+        let ps = build_powershell_script(&spec);
+        assert!(ps.contains("Write-Host ('[codex] MY_API_KEY = (hidden)')"));
+        assert!(ps.contains("Write-Host ('[codex] HTTPS_PROXY = (hidden)')"));
+        assert!(!ps.contains("+ $env:MY_API_KEY"));
+        assert!(!ps.contains("+ $env:HTTPS_PROXY"));
+        assert!(ps.contains("+ $env:PUBLIC_FLAG"));
+        assert!(!ps.contains("BAD;KEY"));
+        assert!(!ps.contains("1DIGIT"));
+
+        let cmd = build_cmd_banner(&spec);
+        assert!(cmd.contains("set OPENAI_API_KEY=&"));
+        assert!(
+            !cmd.contains("set OPENAI_BASE_URL="),
+            "overlapping env_vars entry must not be wiped: {cmd}"
+        );
+        assert!(cmd.contains("echo [codex] MY_API_KEY = (hidden)"));
+        assert!(cmd.contains("echo [codex] HTTPS_PROXY = (hidden)"));
+        assert!(cmd.contains("echo [codex] PUBLIC_FLAG = enabled"));
+        assert!(cmd.contains("echo [codex] CMD_INJECT = (set)"));
+        assert!(cmd.contains("echo [codex] EMPTY_PUBLIC = (set)"));
+        assert!(!cmd.contains('%'));
+        assert!(!cmd.contains("calc.exe"));
+        assert!(!cmd.contains("sk-secret-999"));
+        assert!(!cmd.contains("hunter2"));
+        assert!(!cmd.contains("BAD;KEY"));
+        assert!(!cmd.contains("1DIGIT"));
+
+        let prefix = build_cmd_cli_prefix(&spec);
+        assert!(prefix.contains("set OPENAI_API_KEY=&"));
+        assert!(!prefix.contains("set OPENAI_BASE_URL="));
+    }
+
+    #[test]
+    fn format_cmd_exports_rejects_unsafe_chars_and_filters_unsafe_keys() {
+        let lines = format_cmd_exports_checked(&[
+            ("OK_VAR", "hello world"),
+            ("_UNDERSCORE", "a=b:c"),
+            ("BAD-KEY", "skip"),
+            ("1LEADING_DIGIT", "skip"),
+        ])
+        .unwrap();
+        assert_eq!(
+            lines,
+            vec!["set \"OK_VAR=hello world\"", "set \"_UNDERSCORE=a=b:c\""]
+        );
+
+        for (k, v) in [
+            ("PCT", "100%"),
+            ("BANG", "hi!"),
+            ("INJ", "a\"&calc"),
+            ("CTRL_NL", "line1\nline2"),
+            ("CTRL_ESC", "a\x1bb"),
+        ] {
+            let err = format_cmd_exports_checked(&[(k, v)]).unwrap_err();
+            assert!(err.contains(k), "expected key in error: {err}");
+            assert!(
+                err.contains("--shell pwsh"),
+                "expected hint in error: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn wt_args_escape_semicolons_and_encode_powershell_command() {
+        use base64::Engine as _;
+        let mut spec = sample_spec(false);
+        spec.work_dir = r"C:\work;new-tab".into();
+        spec.title = "codex;split".into();
+        spec.env_vars
+            .push(("SEMI_VAR".into(), "a; new-tab calc".into()));
+
+        let args = build_wt_args(&spec, r"C:\bin;x\pwsh.exe");
+        assert_eq!(args[0], "-d");
+        assert_eq!(args[1], r"C:\work\;new-tab");
+        assert_eq!(args[2], "--title");
+        assert_eq!(args[3], "codex split");
+        assert_eq!(args[5], r"C:\bin\;x\pwsh.exe");
+        assert_eq!(args[8], "-EncodedCommand");
+        assert!(!args[9].contains(';'));
+
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(&args[9])
+            .unwrap();
+        let (chunks, rem) = raw.as_chunks::<2>();
+        assert!(rem.is_empty());
+        let units: Vec<u16> = chunks.iter().map(|&c| u16::from_le_bytes(c)).collect();
+        let decoded = String::from_utf16(&units).unwrap();
+        assert!(decoded.contains("$env:SEMI_VAR = 'a; new-tab calc'"));
     }
 }

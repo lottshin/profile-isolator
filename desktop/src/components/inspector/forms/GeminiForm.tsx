@@ -7,6 +7,7 @@ import {
   patchGeminiSettings,
 } from "../../../lib/parsers";
 import { SecretApiKeyField, TextField } from "./FormPrimitives";
+import { ModelCombobox } from "./ModelCombobox";
 
 interface GeminiFormProps {
   engine: EngineInfo;
@@ -17,6 +18,11 @@ interface GeminiFormProps {
   onSwitchToRawSecondary: () => void;
   onCopyText: (value: string) => void;
   apiKeyInputRef: RefObject<HTMLInputElement | null>;
+  availableModels?: readonly string[];
+  presetModels?: readonly string[];
+  fetchingModels?: boolean;
+  onFetchModels?: () => void;
+  disabled?: boolean;
 }
 
 export function GeminiForm({
@@ -28,6 +34,11 @@ export function GeminiForm({
   onSwitchToRawSecondary,
   onCopyText,
   apiKeyInputRef,
+  availableModels = [],
+  presetModels = [],
+  fetchingModels = false,
+  onFetchModels,
+  disabled = false,
 }: GeminiFormProps) {
   const { dict, fmt } = useI18n();
   const cfg = parseGeminiConfig(configDraft, authDraft);
@@ -49,13 +60,17 @@ export function GeminiForm({
         mono
       />
 
-      <TextField
+      <ModelCombobox
         id="inspector-model"
         label={dict.inspector.modelLabel}
         value={cfg.model}
         onChange={handleModelChange}
         placeholder={dict.inspector.modelPlaceholderGemini}
-        mono
+        models={availableModels}
+        presetModels={presetModels}
+        fetchingModels={fetchingModels}
+        onFetchModels={onFetchModels}
+        disabled={disabled}
       />
 
       <SecretApiKeyField

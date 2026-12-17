@@ -46,6 +46,19 @@ pub struct ProfileSummary {
     pub sessions_share_target: String,
     pub session_mode: String,
     pub project_view_cwd: Option<String>,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub extra_env_count: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileMeta {
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub extra_env: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -230,6 +243,71 @@ pub struct ConnectionTestResult {
     pub message: String,
     pub model_count: Option<usize>,
     pub model_found: Option<bool>,
+    #[serde(default)]
+    pub models: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CliInstallInfo {
+    pub binary_name: String,
+    pub bundled_path: Option<String>,
+    pub on_path: bool,
+    pub path_location: Option<String>,
+    pub install_hint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InstructionStatus {
+    pub file_name: String,
+    pub profile_path: String,
+    pub default_path: String,
+    pub mode: String, // "shared" | "isolated" | "missing"
+    pub link_kind: Option<String>,
+    pub profile_exists: bool,
+    pub default_exists: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct McpServerEntry {
+    pub name: String,
+    pub transport: String,
+    pub detail: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct McpSourceInfo {
+    pub kind: String, // "default" | "profile"
+    pub profile: Option<String>,
+    pub label: String,
+    pub servers: Vec<McpServerEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileAssetsStatus {
+    pub engine: String,
+    pub profile: String,
+    pub instruction: InstructionStatus,
+    pub mcp_config_file: String,
+    pub mcp_section_key: String,
+    pub supports_mcp_toggle: bool,
+    pub mcp_servers: Vec<McpServerEntry>,
+    pub mcp_parse_error: Option<String>,
+    pub mcp_sources: Vec<McpSourceInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct McpSyncResult {
+    pub added: usize,
+    pub updated: usize,
+    pub total: usize,
+    pub status: ProfileAssetsStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
