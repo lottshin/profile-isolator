@@ -1422,7 +1422,7 @@ export const mockBackend = {
     const p = getPlatform();
     return {
       name: "Profile Isolator",
-      version: "2.0.1",
+      version: "2.0.2",
       description:
         "Isolated profiles for Codex, Claude Code, Gemini CLI, OpenCode, and Qwen Code.",
       repo: "https://github.com/lottshin/profile-isolator",

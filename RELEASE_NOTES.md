@@ -1,4 +1,16 @@
-# Profile Isolator v2.0.1
+# Profile Isolator v2.0.2
+
+Fixes macOS bundle-level ad-hoc code signing and enforces signature verification in CI/Release `.dmg` builds.
+
+## Highlights
+
+- **macOS ad-hoc bundle signing**: enables `"signingIdentity": "-"` under `bundle.macOS` in `desktop/src-tauri/tauri.conf.json` so packaged `.app` bundles seal `Contents/_CodeSignature/CodeResources` instead of triggering Gatekeeper's misleading "damaged and can't be opened" dialog (overridden automatically when Apple Developer ID signing credentials are supplied).
+- **Automated `codesign` DMG gate**: extends `scripts/verify-dmg.sh` to assert `Contents/_CodeSignature/CodeResources` and run `codesign --verify --deep --strict --verbose=2` on every macOS `aarch64` and `x86_64` `.dmg`.
+- **Updated macOS install notes**: documents **System Settings → Privacy & Security → Open Anyway** for manual `.dmg` downloads alongside `brew install --cask lottshin/tap/profile-isolator` (auto-synced to `lottshin/homebrew-tap` on release) and `xattr -cr` fallback.
+
+---
+
+## Profile Isolator v2.0.1
 
 Native installer polish, macOS DMG release verification, and Homebrew Tap distribution for macOS — building on the v2.0.0 multi-OS release.
 
