@@ -95,6 +95,7 @@ export interface GlobalSettings {
   terminal: string | null;
   customTerminalCmd: string | null;
   scrubConflictingEnv: boolean;
+  closeToTray?: boolean;
 }
 
 export interface ConflictingEnvVar {
@@ -191,4 +192,57 @@ export interface ConfirmOptions {
   confirmLabel?: string;
   cancelLabel?: string;
   danger?: boolean;
+}
+
+export interface ConnectionTestResult {
+  ok: boolean;
+  statusCode: number | null;
+  latencyMs: number;
+  endpoint: string;
+  message: string;
+  modelCount: number | null;
+  modelFound: boolean | null;
+}
+
+export interface UpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  publishedAt: string | null;
+  upgradeCommand: string | null;
+}
+
+export type BackupMode = "redacted" | "encrypted";
+export type BackupConflictMode = "skip" | "overwrite";
+
+export interface BackupConflict {
+  engine: string;
+  name: string;
+}
+
+export interface BackupExportResult {
+  path: string;
+  mode: BackupMode;
+  profileCount: number;
+  engineCounts: Record<string, number>;
+  bytes: number;
+}
+
+export interface BackupInspectResult {
+  path: string;
+  mode: BackupMode;
+  needsPassphrase: boolean;
+  exportedAt: string | null;
+  appVersion: string | null;
+  profileCount: number;
+  engineCounts: Record<string, number>;
+  conflicts: BackupConflict[];
+}
+
+export interface BackupImportResult {
+  imported: number;
+  overwritten: number;
+  skipped: number;
+  engineCounts: Record<string, number>;
 }

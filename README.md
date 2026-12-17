@@ -63,8 +63,9 @@
   - 支持**跨 CLI 搜索**（`⌘K` / `Ctrl+K`）：过滤当前引擎卡片的同时，若其他 CLI 也有匹配项即刻出现「其他引擎也有匹配」跳转条；支持手柄拖动排序、卡片目录芯片快选、`待配置` 芯片直达密钥输入，以及边缘自适应卡片 `⋯` 菜单（内置 **打开隔离终端** 与 **复制启动命令**）
 - **右侧滑出式配置抽屉（Inspector Drawer）**：
   - 点击任意卡片滑出配置抽屉，完整支持 5 大 CLI 的**预设（自动高亮匹配项且保留已填密钥）、Base URL / 模型、API Key 掩码与显示（含 Qwen `DASHSCOPE_API_KEY` / `OPENAI_API_KEY` 切换、Codex `cli_auth_credentials_store = "file"` 开关）、工作目录与 CLI 参数、终端覆盖、分段式会话策略切换**
-  - 底部 **启动分体按钮（Split Button）** 支持直接启动 CLI、**打开隔离终端** 或 **复制 OS 自适应隔离启动命令**（默认附带环境变量清理；OpenCode 自动包含 `OPENCODE_CONFIG_DIR` 与全部 4 个 `XDG_*_HOME` 变量）
+  - 底部 **启动分体按钮（Split Button）** 支持直接启动 CLI、**打开隔离终端** 或 **复制 OS 自适应隔离启动命令**（默认附带环境变量清理；OpenCode 自动包含 `OPENCODE_CONFIG_DIR` 与全部 4 个 `XDG_*_HOME` 变量），并内置 **连通性测试** 快速验证当前配置的接口与凭证可用性
   - 一键切换 **源码文件（Raw Files）** 模式，支持实时 **TOML / JSON / JSONC / `.env`** 语法校验、全引擎凭证脱敏只读保护与防覆盖守卫、实时配置名合法性/重名校验、未保存更改切换拦截、`⌘S` / `Ctrl+S` 原子写入（临时文件 + `fsync` + Unix `0600` 权限）与 `⌘↵` / `Ctrl+↵` 直接启动
+- **系统托盘快捷启动**：常驻系统托盘 / macOS 菜单栏，直接呼出主窗口或一键启动配置（可在偏好设置开启关闭窗口时最小化到托盘）
 - **多终端自动识别与多环境变量注入**：
   - **Windows**：Windows Terminal、PowerShell 7 (`pwsh`)、Windows PowerShell、Command Prompt
   - **macOS**：iTerm2、Ghostty、Warp（独立临时启动配置防并发覆盖）、Kitty、Alacritty、WezTerm、Terminal.app
@@ -73,7 +74,7 @@
 - **独立的「会话与存储」「环境诊断」「偏好设置」视图**：
   - **会话与存储（Sessions & Storage）**：优先展示已有配置的 CLI 引擎（空引擎自动折叠）、批量开启会话共享、缓存清理（含 OpenCode `cache/`）、Codex `.sandbox-bin` 缓存目录迁移，以及附带实时目标目录预览的全引擎统一迁移
   - **环境诊断（Diagnostics）**：顶部新增 **隔离体检（Isolation Health）**（仅展示宿主机冲突环境变量名、检测 Codex keyring 模式、跨卷共享回退、工作区项目级覆盖文件与根目录 `.gitignore`），配合 5 大 CLI 并行路径/版本检测、已安装终端清单与分引擎 Doctor 报告
-  - **偏好设置（Settings）**：**浅色 / 深色（Light / Dark）** 主题切换、语言切换、**隔离策略（启动时清理冲突环境变量）**、默认终端模板与版本关于信息
+  - **偏好设置（Settings）**：**浅色 / 深色（Light / Dark）** 主题切换、语言切换、**隔离策略（启动时清理冲突环境变量）**、**关闭时最小化到托盘**、默认终端模板、**备份与迁移**（脱敏模板导出 / AES-256-GCM 加密备份与恢复，支持冲突跳过或覆盖）、**检查更新**与版本关于信息
 - **明暗主题与语言切换**：首次启动跟随系统外观，左下角提供**浅色 / 深色**切换按钮与 **EN / 中文** 切换按钮
 
 ## 下载
@@ -93,6 +94,15 @@
 
 ### 平台安装提示
 
+- **Windows（Scoop）**：自动校验 SHA-256，注册 `ProfileIsolator.exe` 命令并创建开始菜单快捷方式：
+  ```powershell
+  # 安装
+  scoop bucket add lottshin https://github.com/lottshin/scoop-bucket
+  scoop install lottshin/profile-isolator
+
+  # 升级
+  scoop update lottshin/profile-isolator
+  ```
 - **macOS（推荐 Homebrew）**：自动识别 Apple Silicon / Intel、校验 SHA-256；因开源构建未经过 Apple Developer 公证，安装后会通过 `postflight_steps` 自动移除 `com.apple.quarantine` 属性：
   ```bash
   # 安装

@@ -1,7 +1,13 @@
 import type {
   AppAbout,
+  BackupConflictMode,
+  BackupExportResult,
+  BackupImportResult,
+  BackupInspectResult,
+  BackupMode,
   CacheReport,
   CliStatus,
+  ConnectionTestResult,
   EngineInfo,
   EngineKey,
   FileValidation,
@@ -14,6 +20,7 @@ import type {
   ProfileSummary,
   SessionPolicy,
   TerminalInfo,
+  UpdateInfo,
 } from "../types/api";
 import { detectFallbackPlatform } from "./platform";
 import { validateFileLocal } from "./parsers";
@@ -96,6 +103,7 @@ export const api = {
       return {
         ...gs,
         scrubConflictingEnv: gs.scrubConflictingEnv ?? true,
+        closeToTray: gs.closeToTray ?? false,
       };
     } catch {
       const base = await invoke<string | null>("cmd_get_profiles_base").catch(() => null);
@@ -104,6 +112,7 @@ export const api = {
         terminal: "auto",
         customTerminalCmd: null,
         scrubConflictingEnv: true,
+        closeToTray: false,
       };
     }
   },
@@ -111,6 +120,11 @@ export const api = {
   setScrubEnv: async (enabled: boolean): Promise<GlobalSettings> => {
     if (!isTauriRuntime()) return (await getMockBackend()).setScrubEnv(enabled);
     return invoke<GlobalSettings>("cmd_set_scrub_env", { enabled });
+  },
+
+  setCloseToTray: async (enabled: boolean): Promise<GlobalSettings> => {
+    if (!isTauriRuntime()) return (await getMockBackend()).setCloseToTray(enabled);
+    return invoke<GlobalSettings>("cmd_set_close_to_tray", { enabled });
   },
 
   setTerminalPreference: async (
@@ -380,6 +394,93 @@ export const api = {
     isTauriRuntime()
       ? invoke<Record<string, unknown>>("cmd_set_profiles_base", { base, leaveJunctionAtOld })
       : (await getMockBackend()).setProfilesBase(base, leaveJunctionAtOld),
+
+  testConnection: async (params: {
+    engine: string;
+    baseUrl?: string | null;
+    apiKey?: string | null;
+    model?: string | null;
+    profileName?: string | null;
+  }): Promise<ConnectionTestResult> => {
+    const payload = {
+      engine: params.engine,
+      baseUrl: params.baseUrl ?? null,
+      apiKey: params.apiKey ?? null,
+      model: params.model ?? null,
+      profileName: params.profileName ?? null,
+    };
+    if (!isTauriRuntime()) return (await getMockBackend()).testConnection(payload);
+    return invoke<ConnectionTestResult>("cmd_test_connection", payload);
+  },
+
+  checkUpdate: async (): Promise<UpdateInfo> =>
+    isTauriRuntime()
+      ? invoke<UpdateInfo>("cmd_check_update")
+      : (await getMockBackend()).checkUpdate(),
+
+  pickBackupSavePath: async (defaultName: string): Promise<string | null> => {
+    if (!isTauriRuntime()) return (await getMockBackend()).pickBackupSavePath(defaultName);
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    const selected = await save({
+      defaultPath: defaultName,
+      filters: [{ name: "Profile Isolator Backup", extensions: ["json"] }],
+    });
+    return selected ?? null;
+  },
+
+  pickBackupOpenPath: async (): Promise<string | null> => {
+    if (!isTauriRuntime()) return (await getMockBackend()).pickBackupOpenPath();
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const selected = await open({
+      multiple: false,
+      directory: false,
+      filters: [{ name: "Profile Isolator Backup", extensions: ["json"] }],
+    });
+    if (selected == null) return null;
+    return Array.isArray(selected) ? selected[0] ?? null : selected;
+  },
+
+  exportBackup: async (
+    path: string,
+    mode: BackupMode,
+    passphrase?: string | null
+  ): Promise<BackupExportResult> =>
+    isTauriRuntime()
+      ? invoke<BackupExportResult>("cmd_export_backup", {
+          path,
+          mode,
+          passphrase: passphrase || null,
+        })
+      : (await getMockBackend()).exportBackup(path, mode, passphrase || null),
+
+  inspectBackup: async (
+    path: string,
+    passphrase?: string | null
+  ): Promise<BackupInspectResult> =>
+    isTauriRuntime()
+      ? invoke<BackupInspectResult>("cmd_inspect_backup", {
+          path,
+          passphrase: passphrase || null,
+        })
+      : (await getMockBackend()).inspectBackup(path, passphrase || null),
+
+  importBackup: async (
+    path: string,
+    conflictMode: BackupConflictMode,
+    passphrase?: string | null
+  ): Promise<BackupImportResult> =>
+    isTauriRuntime()
+      ? invoke<BackupImportResult>("cmd_import_backup", {
+          path,
+          conflictMode,
+          passphrase: passphrase || null,
+        })
+      : (await getMockBackend()).importBackup(path, conflictMode, passphrase || null),
+
+  refreshTray: async (): Promise<void> => {
+    if (!isTauriRuntime()) return;
+    await invoke<void>("cmd_refresh_tray");
+  },
 
   appAbout: async (): Promise<AppAbout> =>
     isTauriRuntime()

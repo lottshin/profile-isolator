@@ -2975,3 +2975,273 @@
   border-left: 1px solid currentColor;
   opacity: 0.9;
 }
+
+/* --- v2.1: NavRail Update Indicator Dot --- */
+.nav-update-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  flex-shrink: 0;
+}
+
+/* --- v2.1: Inspector Connection Test Inline Banner --- */
+.conn-test-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.conn-test-banner.ok {
+  background: var(--ok-soft);
+  border-color: rgba(15, 138, 95, 0.22);
+  color: var(--ink-1);
+}
+
+.conn-test-banner.err {
+  background: var(--danger-soft);
+  border-color: rgba(220, 38, 38, 0.24);
+  color: var(--ink-1);
+}
+
+[data-theme="dark"] .conn-test-banner.ok {
+  border-color: rgba(52, 211, 153, 0.24);
+}
+
+[data-theme="dark"] .conn-test-banner.err {
+  border-color: rgba(248, 113, 113, 0.26);
+}
+
+.conn-test-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.conn-test-banner.ok .conn-test-dot {
+  background: var(--ok);
+}
+
+.conn-test-banner.err .conn-test-dot {
+  background: var(--danger);
+}
+
+.conn-test-text {
+  flex: 1;
+  min-width: 0;
+  font-weight: 540;
+  word-break: break-word;
+}
+
+.conn-test-tag {
+  height: 20px;
+  font-size: 10.5px;
+}
+
+.conn-test-dismiss {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-3);
+  flex-shrink: 0;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+
+.conn-test-dismiss:hover {
+  background: var(--surface-nav-hover);
+  color: var(--ink-1);
+}
+
+/* --- v2.1: Settings About Update Check --- */
+.about-card-top {
+  flex-wrap: wrap;
+}
+
+.about-card-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.about-update-status {
+  font-size: 12px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.about-update-status.err {
+  color: var(--danger);
+}
+
+.about-update-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+  border: 1px solid rgba(37, 99, 235, 0.18);
+}
+
+[data-theme="dark"] .about-update-strip {
+  border-color: rgba(78, 148, 255, 0.24);
+}
+
+.about-update-strip-copy {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.about-update-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+.about-update-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-1);
+}
+
+.about-update-version {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.about-update-strip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* --- v2.1: Settings Backup & Migration --- */
+.backup-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.backup-block + .backup-block {
+  padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.backup-export-controls {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.backup-passphrase-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-well);
+  border: 1px solid var(--border-subtle);
+}
+
+.backup-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.backup-summary-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.backup-engine-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.backup-conflicts-box {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--surface-well);
+  border: 1px solid var(--border-subtle);
+}
+
+.backup-conflicts-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 150px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.backup-conflict-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-card);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+  min-width: 0;
+}
+
+.backup-conflict-engine {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+
+.backup-conflict-name {
+  color: var(--ink-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.backup-conflict-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+@media (max-width: 640px) {
+  .backup-passphrase-box .form-grid-2 {
+    grid-template-columns: 1fr;
+  }
+}

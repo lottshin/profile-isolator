@@ -209,6 +209,7 @@ jobs:
           TAURI_BUNDLER_DMG_IGNORE_CI: "true"
         run: |
           set -euo pipefail
+          bash ../scripts/build-macos-icon.sh
           max_attempts=3
           for attempt in $(seq 1 "${max_attempts}"); do
             echo "=== macOS DMG build attempt ${attempt}/${max_attempts} (${TARGET}) ==="
@@ -223,7 +224,8 @@ jobs:
             rm -f "src-tauri/target/${TARGET}/release/bundle/macos"/rw.*.dmg \
                   "src-tauri/target/${TARGET}/release/bundle/dmg"/rw.*.dmg
 
-            if npm run tauri build -- --target "${TARGET}" --bundles dmg; then
+            if npm run tauri build -- --target "${TARGET}" --bundles dmg \
+              --config '{"bundle":{"icon":["icons/32x32.png","icons/128x128.png","icons/128x128@2x.png","icons/icon.icns","icons/icon.ico","icons/Assets.car"]}}'; then
               exit 0
             else
               status=$?
@@ -442,6 +444,15 @@ jobs:
             echo ""
             echo 'Auto-detects Apple Silicon / Intel, verifies SHA-256, and clears macOS `com.apple.quarantine` via `postflight_steps`. Upgrade with `brew upgrade --cask profile-isolator`.'
             echo ""
+            echo "### Windows (Scoop)"
+            echo ""
+            echo '```powershell'
+            echo 'scoop bucket add lottshin https://github.com/lottshin/scoop-bucket'
+            echo 'scoop install lottshin/profile-isolator'
+            echo '```'
+            echo ""
+            echo 'Upgrade with `scoop update lottshin/profile-isolator`.'
+            echo ""
             echo "### Platform Notes"
             echo ""
             echo "- **Windows**: Portable exe needs no installation; NSIS setup is optional."
@@ -595,3 +606,89 @@ jobs:
           git commit -m "profile-isolator ${VERSION}"
           git push origin main
           echo "Updated lottshin/homebrew-tap to profile-isolator ${VERSION}."
+
+      - name: Update Scoop Bucket (optional)
+        if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+        env:
+          SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SCOOP_BUCKET_TOKEN:-}" ]; then
+            echo "SCOOP_BUCKET_TOKEN secret not configured; skipping lottshin/scoop-bucket sync."
+            exit 0
+          fi
+
+          VERSION="${TAG#v}"
+          if [ -z "${VERSION}" ]; then
+            echo "Unable to determine version from TAG=${TAG}" >&2
+            exit 1
+          fi
+
+          if [ ! -f "dist-release/SHA256SUMS.txt" ]; then
+            echo "dist-release/SHA256SUMS.txt not found" >&2
+            exit 1
+          fi
+
+          WIN_ZIP_SHA=$(awk '{ f=$2; sub(/^\*/, "", f); if (f == "ProfileIsolator-windows-x64-portable.zip") { print $1; exit } }' dist-release/SHA256SUMS.txt)
+          WIN_ZIP_SHA="${WIN_ZIP_SHA,,}"
+
+          if [[ ! "${WIN_ZIP_SHA}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Invalid or missing SHA-256 for ProfileIsolator-windows-x64-portable.zip" >&2
+            exit 1
+          fi
+
+          BUCKET_DIR="$(mktemp -d)"
+          trap 'rm -rf "${BUCKET_DIR}"' EXIT
+
+          git clone --depth 1 --branch main "https://x-access-token:${SCOOP_BUCKET_TOKEN}@github.com/lottshin/scoop-bucket.git" "${BUCKET_DIR}"
+          mkdir -p "${BUCKET_DIR}/bucket"
+
+          cat <<EOF > "${BUCKET_DIR}/bucket/profile-isolator.json"
+          {
+            "version": "${VERSION}",
+            "description": "Isolated config and credential profiles for Codex CLI, Claude Code, Gemini CLI, OpenCode, and Qwen Code",
+            "homepage": "https://github.com/lottshin/profile-isolator",
+            "license": "MIT",
+            "architecture": {
+              "64bit": {
+                "url": "https://github.com/lottshin/profile-isolator/releases/download/v${VERSION}/ProfileIsolator-windows-x64-portable.zip",
+                "hash": "${WIN_ZIP_SHA}"
+              }
+            },
+            "bin": "ProfileIsolator.exe",
+            "shortcuts": [
+              [
+                "ProfileIsolator.exe",
+                "Profile Isolator"
+              ]
+            ],
+            "checkver": "github",
+            "autoupdate": {
+              "architecture": {
+                "64bit": {
+                  "url": "https://github.com/lottshin/profile-isolator/releases/download/v\$version/ProfileIsolator-windows-x64-portable.zip",
+                  "hash": {
+                    "url": "\$baseurl/SHA256SUMS.txt"
+                  }
+                }
+              }
+            }
+          }
+          EOF
+
+          python3 -m json.tool "${BUCKET_DIR}/bucket/profile-isolator.json" >/dev/null
+
+          cd "${BUCKET_DIR}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add bucket/profile-isolator.json
+          if git diff --cached --quiet; then
+            echo "bucket/profile-isolator.json is already up to date for ${VERSION}; skipping push."
+            exit 0
+          fi
+
+          git commit -m "profile-isolator ${VERSION}"
+          git push origin main
+          echo "Updated lottshin/scoop-bucket to profile-isolator ${VERSION}."

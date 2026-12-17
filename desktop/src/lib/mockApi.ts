@@ -1,7 +1,14 @@
 import type {
   AppAbout,
+  BackupConflict,
+  BackupConflictMode,
+  BackupExportResult,
+  BackupImportResult,
+  BackupInspectResult,
+  BackupMode,
   CacheReport,
   CliStatus,
+  ConnectionTestResult,
   EngineInfo,
   FileValidation,
   GlobalSettings,
@@ -16,8 +23,11 @@ import type {
   SessionMode,
   SessionPolicy,
   TerminalInfo,
+  UpdateInfo,
 } from "../types/api";
 import {
+  containsMaskedSecretPlaceholder,
+  MASK_PLACEHOLDER,
   maskSecretTextLocal,
   parseClaudeConfig,
   parseCodexAuth,
@@ -25,6 +35,7 @@ import {
   parseGeminiConfig,
   parseOpenCodeConfig,
   parseQwenConfig,
+  safeParseJsonObject,
   validateFileLocal,
 } from "./configParser";
 import { extractHost, validateProfileName } from "./format";
@@ -203,7 +214,116 @@ let globalSettings: GlobalSettings = {
   terminal: "auto",
   customTerminalCmd: null,
   scrubConflictingEnv: true,
+  closeToTray: false,
 };
+
+interface MockBackupProfileSnapshot {
+  name: string;
+  config: string;
+  auth: string;
+  sessionMode: SessionMode;
+}
+
+interface MockBackupArchive {
+  mode: BackupMode;
+  passphrase: string | null;
+  exportedAt: string;
+  appVersion: string;
+  profileCount: number;
+  profilesByEngine: Record<string, MockBackupProfileSnapshot[]>;
+}
+
+const mockBackups = new Map<string, MockBackupArchive>();
+let lastMockBackupPath: string | null = null;
+
+const MOCK_KNOWN_MODELS = new Set([
+  "gpt-5.4",
+  "gpt-5.4-mini",
+  "openai/gpt-5.4-mini",
+  "o3",
+  "deepseek-reasoner",
+  "deepseek-chat",
+  "claude-sonnet-4-5",
+  "claude-opus-4-1",
+  "claude-haiku-3-5",
+  "anthropic/claude-sonnet-4-5",
+  "anthropic/claude-sonnet-4.5",
+  "anthropic/claude-opus-4.1",
+  "openrouter/anthropic/claude-sonnet-4.5",
+  "gemini-2.5-pro",
+  "gemini-2.5-flash",
+  "qwen3-coder-plus",
+  "qwen3-coder-flash",
+]);
+
+function isMaskedKeyValue(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (trimmed.includes(MASK_PLACEHOLDER)) return true;
+  if (trimmed.endsWith("...") && trimmed.length <= 12) return true;
+  return false;
+}
+
+function extractSavedCredentials(
+  engineKey: string,
+  rec: MockProfileRecord
+): { baseUrl: string; apiKey: string } {
+  if (engineKey === "codex") {
+    return {
+      baseUrl: parseCodexConfig(rec.config).baseUrl,
+      apiKey: parseCodexAuth(rec.auth).apiKey,
+    };
+  }
+  if (engineKey === "claude") {
+    const parsed = parseClaudeConfig(rec.config);
+    if (parsed.authToken) return { baseUrl: parsed.baseUrl, apiKey: parsed.authToken };
+    const raw = safeParseJsonObject(rec.config);
+    const env =
+      raw.env && typeof raw.env === "object" && !Array.isArray(raw.env)
+        ? (raw.env as Record<string, unknown>)
+        : {};
+    return {
+      baseUrl: parsed.baseUrl,
+      apiKey: typeof env.ANTHROPIC_API_KEY === "string" ? env.ANTHROPIC_API_KEY : "",
+    };
+  }
+  if (engineKey === "gemini") {
+    const parsed = parseGeminiConfig(rec.config, rec.auth);
+    return { baseUrl: parsed.baseUrl, apiKey: parsed.apiKey };
+  }
+  if (engineKey === "opencode") {
+    const parsed = parseOpenCodeConfig(rec.config, rec.auth);
+    return { baseUrl: parsed.baseUrl, apiKey: parsed.apiKey };
+  }
+  if (engineKey === "qwen") {
+    const parsed = parseQwenConfig(rec.config, rec.auth);
+    return { baseUrl: parsed.baseUrl, apiKey: parsed.apiKey };
+  }
+  return { baseUrl: "", apiKey: "" };
+}
+
+function normalizeMockProbeEndpoint(engine: string, rawBaseUrl: string): string {
+  const defaults: Record<string, string> = {
+    codex: "https://api.openai.com/v1",
+    qwen: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    opencode: "https://api.openai.com/v1",
+    claude: "https://api.anthropic.com",
+    gemini: "https://generativelanguage.googleapis.com",
+  };
+  const chosen = (rawBaseUrl.trim() || defaults[engine] || "https://api.openai.com/v1")
+    .split(/[?#]/)[0]
+    .replace(/\/+$/, "");
+
+  if (engine === "claude" || (engine === "opencode" && chosen.toLowerCase().includes("anthropic"))) {
+    const stripped = chosen.replace(/\/v1\/messages$/i, "").replace(/\/messages$/i, "").replace(/\/v1$/i, "");
+    return `${stripped}/v1/models`;
+  }
+  if (engine === "gemini") {
+    const stripped = chosen.replace(/\/v1beta$/i, "").replace(/\/v1$/i, "");
+    return `${stripped}/v1beta/models`;
+  }
+  return `${chosen}/models`;
+}
 
 const engineSettings: Record<string, IsolatorSettings> = {
   codex: { profilesRoot: null, sandboxCacheRoot: null },
@@ -1416,6 +1536,284 @@ export const mockBackend = {
       profilesBase: base,
       engines: ENGINES.map((e) => ({ engine: e.key, ok: true })),
     };
+  },
+
+  async setCloseToTray(enabled: boolean): Promise<GlobalSettings> {
+    globalSettings = {
+      ...globalSettings,
+      closeToTray: enabled,
+    };
+    return { ...globalSettings };
+  },
+
+  async testConnection(params: {
+    engine: string;
+    baseUrl?: string | null;
+    apiKey?: string | null;
+    model?: string | null;
+    profileName?: string | null;
+  }): Promise<ConnectionTestResult> {
+    getEngineInfo(params.engine);
+    const saved = params.profileName
+      ? (store[params.engine] ?? []).find((r) => r.name === params.profileName) ?? null
+      : null;
+    const savedCreds = saved ? extractSavedCredentials(params.engine, saved) : { baseUrl: "", apiKey: "" };
+
+    const rawKey = params.apiKey?.trim() ?? "";
+    const resolvedKey = rawKey && !isMaskedKeyValue(rawKey) ? rawKey : savedCreds.apiKey.trim();
+    const rawBase = params.baseUrl?.trim() ?? "";
+    const resolvedBase = rawBase || savedCreds.baseUrl.trim();
+    const endpoint = normalizeMockProbeEndpoint(params.engine, resolvedBase);
+
+    await new Promise((resolve) => setTimeout(resolve, 140));
+
+    if (!resolvedKey) {
+      return {
+        ok: false,
+        statusCode: null,
+        latencyMs: 12,
+        endpoint,
+        message: "API key is missing",
+        modelCount: null,
+        modelFound: null,
+      };
+    }
+
+    if (resolvedBase && !/^https?:\/\//i.test(resolvedBase)) {
+      return {
+        ok: false,
+        statusCode: null,
+        latencyMs: 4,
+        endpoint,
+        message: "Base URL must start with http:// or https://",
+        modelCount: null,
+        modelFound: null,
+      };
+    }
+
+    if (resolvedKey.toLowerCase().includes("invalid")) {
+      return {
+        ok: false,
+        statusCode: 401,
+        latencyMs: 138,
+        endpoint,
+        message: "Authentication failed (HTTP 401)",
+        modelCount: null,
+        modelFound: null,
+      };
+    }
+
+    const trimmedModel = params.model?.trim() ?? "";
+    const modelFound = trimmedModel
+      ? MOCK_KNOWN_MODELS.has(trimmedModel) ||
+        MOCK_KNOWN_MODELS.has(trimmedModel.replace(/^models\//, ""))
+      : null;
+
+    return {
+      ok: true,
+      statusCode: 200,
+      latencyMs: 142,
+      endpoint,
+      message: "HTTP 200 · 24 models",
+      modelCount: 24,
+      modelFound,
+    };
+  },
+
+  async checkUpdate(): Promise<UpdateInfo> {
+    const upgradeCommand =
+      currentOs === "macos"
+        ? "brew update && brew upgrade --cask profile-isolator"
+        : currentOs === "windows"
+          ? "scoop update profile-isolator"
+          : null;
+    return {
+      currentVersion: "2.0.2",
+      latestVersion: "2.1.0",
+      hasUpdate: true,
+      releaseUrl: "https://github.com/lottshin/profile-isolator/releases/tag/v2.1.0",
+      publishedAt: "2026-12-16T00:00:00Z",
+      upgradeCommand,
+    };
+  },
+
+  async pickBackupSavePath(defaultName: string): Promise<string | null> {
+    return `~/Downloads/${defaultName}`;
+  },
+
+  async pickBackupOpenPath(): Promise<string | null> {
+    return lastMockBackupPath ?? "~/Downloads/profile-isolator-backup.json";
+  },
+
+  async exportBackup(
+    path: string,
+    mode: BackupMode,
+    passphrase?: string | null
+  ): Promise<BackupExportResult> {
+    if (mode !== "redacted" && mode !== "encrypted") {
+      throw new Error(`Unsupported backup mode: ${mode}`);
+    }
+    if (mode === "encrypted" && (!passphrase || passphrase.length < 8)) {
+      throw new Error("Passphrase must be at least 8 characters.");
+    }
+
+    const profilesByEngine: Record<string, MockBackupProfileSnapshot[]> = {};
+    const engineCounts: Record<string, number> = {};
+    let profileCount = 0;
+
+    for (const eng of ENGINES) {
+      const list = store[eng.key] ?? [];
+      if (list.length === 0) continue;
+      profilesByEngine[eng.key] = list.map((rec) => ({
+        name: rec.name,
+        config: mode === "redacted" ? maskSecretTextLocal(eng.key, rec.config) : rec.config,
+        auth: mode === "redacted" ? maskSecretTextLocal(eng.key, rec.auth) : rec.auth,
+        sessionMode: rec.sessionMode,
+      }));
+      engineCounts[eng.key] = list.length;
+      profileCount += list.length;
+    }
+
+    const archive: MockBackupArchive = {
+      mode,
+      passphrase: mode === "encrypted" ? passphrase ?? null : null,
+      exportedAt: new Date().toISOString(),
+      appVersion: "2.0.2",
+      profileCount,
+      profilesByEngine,
+    };
+    mockBackups.set(path, archive);
+    lastMockBackupPath = path;
+
+    const bytes = new TextEncoder().encode(JSON.stringify(profilesByEngine)).byteLength + 256;
+    return { path, mode, profileCount, engineCounts, bytes };
+  },
+
+  async inspectBackup(path: string, passphrase?: string | null): Promise<BackupInspectResult> {
+    const archive = mockBackups.get(path);
+    if (!archive) {
+      throw new Error("Backup file not found. Export a backup first in preview mode.");
+    }
+    if (archive.mode === "encrypted") {
+      if (!passphrase) {
+        return {
+          path,
+          mode: archive.mode,
+          needsPassphrase: true,
+          exportedAt: archive.exportedAt,
+          appVersion: archive.appVersion,
+          profileCount: archive.profileCount,
+          engineCounts: {},
+          conflicts: [],
+        };
+      }
+      if (passphrase !== archive.passphrase) {
+        throw new Error("Incorrect passphrase or corrupted backup file");
+      }
+    }
+
+    const engineCounts: Record<string, number> = {};
+    const conflicts: BackupConflict[] = [];
+    for (const [engine, items] of Object.entries(archive.profilesByEngine)) {
+      if (items.length === 0) continue;
+      engineCounts[engine] = items.length;
+      const existingNames = new Set((store[engine] ?? []).map((r) => r.name));
+      for (const item of items) {
+        if (existingNames.has(item.name)) {
+          conflicts.push({ engine, name: item.name });
+        }
+      }
+    }
+
+    return {
+      path,
+      mode: archive.mode,
+      needsPassphrase: false,
+      exportedAt: archive.exportedAt,
+      appVersion: archive.appVersion,
+      profileCount: archive.profileCount,
+      engineCounts,
+      conflicts,
+    };
+  },
+
+  async importBackup(
+    path: string,
+    conflictMode: BackupConflictMode,
+    passphrase?: string | null
+  ): Promise<BackupImportResult> {
+    if (conflictMode !== "skip" && conflictMode !== "overwrite") {
+      throw new Error(`Unsupported conflict mode: ${conflictMode}`);
+    }
+    const archive = mockBackups.get(path);
+    if (!archive) {
+      throw new Error("Backup file not found. Export a backup first in preview mode.");
+    }
+    if (archive.mode === "encrypted") {
+      if (!passphrase || passphrase !== archive.passphrase) {
+        throw new Error("Incorrect passphrase or corrupted backup file");
+      }
+    }
+
+    // Validate all entries before mutating store
+    for (const [engine, items] of Object.entries(archive.profilesByEngine)) {
+      getEngineInfo(engine);
+      for (const item of items) {
+        if (validateProfileName(item.name)) {
+          throw new Error(`Invalid profile name "${item.name}"`);
+        }
+      }
+    }
+
+    let imported = 0;
+    let overwritten = 0;
+    let skipped = 0;
+    const engineCounts: Record<string, number> = {};
+
+    for (const [engine, items] of Object.entries(archive.profilesByEngine)) {
+      const list = store[engine] ?? (store[engine] = []);
+      for (const item of items) {
+        const existing = list.find((r) => r.name === item.name);
+        if (existing) {
+          if (conflictMode === "skip") {
+            skipped += 1;
+            continue;
+          }
+          const keepConfig =
+            archive.mode === "redacted" &&
+            containsMaskedSecretPlaceholder(item.config) &&
+            !containsMaskedSecretPlaceholder(existing.config);
+          const keepAuth =
+            archive.mode === "redacted" &&
+            containsMaskedSecretPlaceholder(item.auth) &&
+            !containsMaskedSecretPlaceholder(existing.auth);
+          if (!keepConfig) existing.config = item.config;
+          if (!keepAuth) existing.auth = item.auth;
+          existing.sessionMode = item.sessionMode;
+          overwritten += 1;
+          engineCounts[engine] = (engineCounts[engine] ?? 0) + 1;
+        } else {
+          list.push({
+            name: item.name,
+            config: item.config,
+            auth: item.auth,
+            isActive: false,
+            sessionMode: item.sessionMode,
+            projectViewCwd: null,
+            sandboxBytes: 0,
+            tmpBytes: 0,
+          });
+          imported += 1;
+          engineCounts[engine] = (engineCounts[engine] ?? 0) + 1;
+        }
+      }
+    }
+
+    return { imported, overwritten, skipped, engineCounts };
+  },
+
+  async refreshTray(): Promise<void> {
+    /* Preview no-op */
   },
 
   async appAbout(): Promise<AppAbout> {

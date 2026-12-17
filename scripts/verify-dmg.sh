@@ -44,6 +44,21 @@ echo "=== Verifying .app code signature ==="
 codesign --verify --deep --strict --verbose=2 "$APP_DIR"
 codesign -dv "$APP_DIR" 2>&1 || true
 
+ASSETS_CAR="$APP_DIR/Contents/Resources/Assets.car"
+if [ ! -f "$ASSETS_CAR" ] || [ ! -s "$ASSETS_CAR" ]; then
+  echo "ERROR: Expected non-empty macOS 26 Assets.car missing: $ASSETS_CAR" >&2
+  exit 1
+fi
+echo "OK: Assets.car ($(wc -c < "$ASSETS_CAR" | tr -d ' ') bytes)"
+
+INFO_PLIST="$APP_DIR/Contents/Info.plist"
+ICON_NAME="$(plutil -extract CFBundleIconName raw "$INFO_PLIST" 2>/dev/null || true)"
+if [ -z "$ICON_NAME" ]; then
+  echo "ERROR: Expected CFBundleIconName missing in $INFO_PLIST" >&2
+  exit 1
+fi
+echo "OK: Info.plist CFBundleIconName=${ICON_NAME}"
+
 APPLICATIONS_LINK="$MNT/Applications"
 if [ ! -L "$APPLICATIONS_LINK" ]; then
   echo "ERROR: Expected /Applications symlink missing: $APPLICATIONS_LINK" >&2

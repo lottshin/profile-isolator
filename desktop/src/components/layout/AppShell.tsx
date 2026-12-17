@@ -17,6 +17,7 @@ interface AppShellProps {
   onCloseWindow: () => void;
   isMockMode: boolean;
   onSwitchMockOs?: (os: PlatformOs) => void;
+  hasUpdate?: boolean;
   drawerOpen?: boolean;
   children: ReactNode;
   overlay?: ReactNode;
@@ -36,6 +37,7 @@ export function AppShell({
   onCloseWindow,
   isMockMode,
   onSwitchMockOs,
+  hasUpdate = false,
   drawerOpen = false,
   children,
   overlay,
@@ -74,6 +76,7 @@ export function AppShell({
           onToggleTheme={onToggleTheme}
           isMockMode={isMockMode}
           onSwitchMockOs={onSwitchMockOs}
+          hasUpdate={hasUpdate}
         />
 
         <div className="canvas-column">
